@@ -702,8 +702,8 @@ var allTestCases = []*testCase{
 		TestFunc: testPsbtManagerSignRejectNil,
 	},
 	{
-		Name:     "psbtmanager sign reject after signing",
-		TestFunc: testPsbtManagerSignRejectAfterSigning,
+		Name:     "psbtmanager sign skip foreign overlapping path",
+		TestFunc: testPsbtManagerSignSkipForeignOverlappingPath,
 	},
 	{
 		Name:     "psbtmanager sign reject missing leaf",

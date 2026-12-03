@@ -273,10 +273,15 @@ Taproot introduces powerful new capabilities, such as Script Path spends where
 multiple parties can sign via different leaf scripts or a single script requiring
 multiple signatures (e.g., a 2-of-2 multisig script leaf).
 
-The `SignPsbt` method enforces a **strict single-derivation-path policy** per
-input call. This means if a wallet holds multiple keys involved in a multisig
-input, it must call `SignPsbt` multiple times—once for each key it intends to
-sign with.
+The `SignPsbt` method filters each input's derivation metadata down to spendable
+local wallet keys (skipping non-BIP44 paths, missing or watch-only accounts,
+and records whose public key differs from the wallet's derived key at that
+path) while keeping all input derivation records intact. It enforces **at most
+one matching spendable local derivation path** per input call. This means
+foreign or watch-only co-signer derivation records can remain on an input,
+while if a wallet holds multiple spendable local keys involved in a multisig
+input, it must still call `SignPsbt` multiple times—once for each local key it
+intends to sign with.
 
 **Goal:** A 2-of-2 multisig input (Alice + Bob) is being spent via a Taproot
 Script Path. Alice holds both Key A1 and Key A2 (e.g., for redundancy or testing)
@@ -324,23 +329,25 @@ and needs to provide two signatures for the same input.
 
 ### Why this Restriction?
 
-Enforcing a single derivation path per call eliminates ambiguity.
--   If `SignPsbt` received multiple derivation paths for one input, it would be
-    unclear if the caller intended to sign *all* of them, *one* of them, or if
-    some were just metadata.
--   By requiring explicit, singular intent, the API ensures deterministic
-    behavior: "Here is the key I want you to use; sign with it."
+Enforcing a single matching spendable local derivation path per call eliminates
+ambiguity among the wallet's own keys while allowing collaborative PSBTs to
+keep co-signer metadata:
+-   If `SignPsbt` matched multiple local keys for one input, it would be
+    unclear if the caller intended to sign *all* of them or *one* of them.
+-   By requiring explicit, singular local key intent, the API ensures
+    deterministic behavior: "Here is the local key I want you to use; sign with
+    it."
 
 ---
 
 ## Advanced Topics & Best Practices
 
 ### Why `SIGHASH_ALL` is Essential
-In collaborative transactions, all signatures should use `SIGHASH_ALL` (the
+In collaborative txns, all signatures should use `SIGHASH_ALL` (the
 default). This flag ensures that the signature commits to *all* inputs and *all*
-outputs in the transaction. If a participant were to use a different flag like
+outputs in the tx. If a participant were to use a different flag like
 `SIGHASH_SINGLE`, a malicious coordinator could modify the parts of the
-transaction not covered by the signature, leading to fund loss or unexpected
+tx not covered by the signature, leading to fund loss or unexpected
 behavior.
 
 ### The Role of `DecorateInputs`

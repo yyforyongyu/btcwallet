@@ -1079,10 +1079,15 @@ func testPsbtManagerSignRejectPacket(h *bwtest.HarnessTest) {
 	missingInputs.Inputs = nil
 
 	twoOrigins := newDecoratedPsbt(h, w, coin)
-	secondOrigin := *twoOrigins.Inputs[0].Bip32Derivation[0]
-	secondOrigin.PubKey = psbtExternalKey().PubKey().SerializeCompressed()
+	selector := wallet.NewAccountSelectorByNumber(
+		waddrmgr.KeyScopeBIP0084, 0,
+	)
+	extraAddr, err := w.NewAddress(h.Context(), selector, true)
+	require.NoError(h, err)
+	secondOrigin, err := w.GetDerivationInfo(h.Context(), extraAddr.Addr)
+	require.NoError(h, err)
 	twoOrigins.Inputs[0].Bip32Derivation = append(
-		twoOrigins.Inputs[0].Bip32Derivation, &secondOrigin,
+		twoOrigins.Inputs[0].Bip32Derivation, secondOrigin,
 	)
 
 	// Each sighash is refused by one check alone: an undefined flag on a
@@ -1156,12 +1161,11 @@ func testPsbtManagerSignRejectNil(h *bwtest.HarnessTest) {
 	require.Nil(h, result)
 }
 
-// testPsbtManagerSignRejectAfterSigning verifies that a record pairing another
-// signer's key with a Wallet path is refused, even after the Wallet has signed
-// an earlier input, and that the caller's packet is left unchanged. The
-// output pays that key, so only the key the Wallet derives at the path can
-// disagree, and it is checked only while signing.
-func testPsbtManagerSignRejectAfterSigning(h *bwtest.HarnessTest) {
+// testPsbtManagerSignSkipForeignOverlappingPath verifies that a record
+// pairing another signer's key with a Wallet path is skipped as a foreign
+// origin while earlier Wallet inputs still sign and the foreign input's
+// derivation metadata stays intact.
+func testPsbtManagerSignSkipForeignOverlappingPath(h *bwtest.HarnessTest) {
 	// Arrange: A Wallet coin, then the other signer's input with a record
 	// naming its key at a Wallet path.
 	w, funding := h.NewWallet(bwtest.WalletFixture{
@@ -1178,19 +1182,30 @@ func testPsbtManagerSignRejectAfterSigning(h *bwtest.HarnessTest) {
 	record.PubKey = psbtExternalKey().PubKey().SerializeCompressed()
 	packet.Inputs[1].Bip32Derivation = []*psbt.Bip32Derivation{&record}
 
-	original := psbtTestSnapshot(h.T, packet)
+	originalDeriv := psbtTestSnapshot(h.T, &psbt.Packet{
+		Inputs: []psbt.PInput{{
+			Bip32Derivation: packet.Inputs[1].Bip32Derivation,
+		}},
+	})
 
-	// Act: Sign both inputs.
+	// Act: Sign the packet containing both owned and foreign inputs.
 	result, err := w.SignPsbt(
 		h.Context(), &wallet.SignPsbtParams{Packet: packet},
 	)
 
-	// Assert: The second input is refused, and the first input's signature
-	// does not reach the caller.
-	require.ErrorIs(h, err, wallet.ErrSigningKeyMismatch)
-	require.Nil(h, result)
+	// Assert: Input 0 is signed while input 1 is skipped with its foreign
+	// derivation metadata preserved.
+	require.NoError(h, err)
+	require.Equal(h, []uint32{0}, result.SignedInputs)
+	require.Len(h, packet.Inputs[0].PartialSigs, 1)
+	require.Empty(h, packet.Inputs[1].PartialSigs)
 
-	require.Equal(h, original, psbtTestSnapshot(h.T, packet))
+	afterDeriv := psbtTestSnapshot(h.T, &psbt.Packet{
+		Inputs: []psbt.PInput{{
+			Bip32Derivation: packet.Inputs[1].Bip32Derivation,
+		}},
+	})
+	require.Equal(h, originalDeriv, afterDeriv)
 }
 
 // testPsbtManagerSignRejectMissingLeaf verifies that a Taproot script-path

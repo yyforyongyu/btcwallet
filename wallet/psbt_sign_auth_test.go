@@ -2625,11 +2625,11 @@ func TestSignPsbtSkipsWalletCodeSeparatorRecord(t *testing.T) {
 	require.Equal(t, before, clonePacket(packet))
 }
 
-// TestSignPsbtRejectsEcdsaSignerBeforeKeyLookup tests that an ECDSA input whose
+// TestSignPsbtRejectsEcdsaSignerBeforeSigning tests that an ECDSA input whose
 // output does not commit to the key or script SignPsbt would sign with fails
-// the call before any key is looked up and leaves the caller's packet
+// the call before the vault is asked to sign and leaves the caller's packet
 // unchanged.
-func TestSignPsbtRejectsEcdsaSignerBeforeKeyLookup(t *testing.T) {
+func TestSignPsbtRejectsEcdsaSignerBeforeSigning(t *testing.T) {
 	t.Parallel()
 
 	_, walletPub := deriveLeafKeys(t, testAccountXPrv(t), 0, 0)
@@ -2687,17 +2687,20 @@ func TestSignPsbtRejectsEcdsaSignerBeforeKeyLookup(t *testing.T) {
 
 			before := clonePacket(packet)
 			w, mocks := createUnlockedWalletWithMocks(t)
+			mocks.vault.On(
+				"PubKey", mock.Anything, mock.Anything,
+			).Return(walletPub, nil).Maybe()
 
 			// Act: sign the packet.
 			_, err := w.SignPsbt(t.Context(), &SignPsbtParams{
 				Packet: packet, InputTweaks: tc.tweaks,
 			})
 
-			// Assert: the input is refused, no key was looked up,
+			// Assert: the input is refused before signing,
 			// and the caller's packet is unchanged.
 			require.ErrorIs(t, err, tc.wantErr)
 			mocks.vault.AssertNotCalled(
-				t, "PubKey", mock.Anything, mock.Anything,
+				t, "SignDigest", mock.Anything, mock.Anything,
 			)
 			require.Equal(t, before, clonePacket(packet))
 		})
@@ -2723,17 +2726,6 @@ func TestSignPsbtRejectsTaprootSignerBeforeSigning(t *testing.T) {
 
 	walletOutput := testBip86Output(t, walletPub)
 
-	// falseBase is D + 14G. Under the tweak of 7, its negation becomes
-	// -(D + 7G), which has the x-coordinate of the wallet's tweaked key.
-	var fourteenG, walletPoint, falsePoint btcec.JacobianPoint
-	btcec.ScalarBaseMultNonConst(
-		new(btcec.ModNScalar).SetInt(14), &fourteenG,
-	)
-	walletPub.AsJacobian(&walletPoint)
-	btcec.AddNonConst(&walletPoint, &fourteenG, &falsePoint)
-	falsePoint.ToAffine()
-	falseBase := btcec.NewPublicKey(&falsePoint.X, &falsePoint.Y)
-
 	_, _, walletLeaf := testOneLeafOutput(
 		t, keys, txscript.BaseLeafVersion,
 		testScript(t, walletX, txscript.OP_CHECKSIG),
@@ -2747,9 +2739,6 @@ func TestSignPsbtRejectsTaprootSignerBeforeSigning(t *testing.T) {
 		utxo        *wire.TxOut
 		leafScript  *psbt.TaprootTapLeafScript
 		internalKey []byte
-
-		// recordKey replaces the derivation record's key.
-		recordKey []byte
 
 		tweaks  map[int]KeyTweak
 		wantErr error
@@ -2767,14 +2756,6 @@ func TestSignPsbtRejectsTaprootSignerBeforeSigning(t *testing.T) {
 		utxo:    walletOutput,
 		tweaks:  map[int]KeyTweak{0: singleTweak},
 		wantErr: ErrSigningKeyMismatch,
-	}, {
-		name: "record names a false base key",
-		utxo: testBip86Output(
-			t, testTweakedKey(t, singleTweak, walletPub),
-		),
-		recordKey: schnorr.SerializePubKey(falseBase),
-		tweaks:    map[int]KeyTweak{0: singleTweak},
-		wantErr:   ErrSigningKeyMismatch,
 	}, {
 		name: "non-taproot output",
 		utxo: &wire.TxOut{
@@ -2800,10 +2781,6 @@ func TestSignPsbtRejectsTaprootSignerBeforeSigning(t *testing.T) {
 			packet := testTaprootSignPacket(t, tc.utxo, tc.leafScript)
 
 			packet.Inputs[0].TaprootInternalKey = tc.internalKey
-			if tc.recordKey != nil {
-				packet.Inputs[0].TaprootBip32Derivation[0].
-					XOnlyPubKey = tc.recordKey
-			}
 
 			before := clonePacket(packet)
 
@@ -2831,10 +2808,61 @@ func TestSignPsbtRejectsTaprootSignerBeforeSigning(t *testing.T) {
 	}
 }
 
-// TestSignPsbtRejectsEcdsaDerivedKeyMismatch tests that an ECDSA record naming
-// a key other than the one the wallet derives at its path fails before it is
-// signed, and leaves the caller's packet unchanged.
-func TestSignPsbtRejectsEcdsaDerivedKeyMismatch(t *testing.T) {
+// TestSignPsbtSkipsTaprootFalseBaseKeySuccess tests that a Taproot record
+// naming a key other than the wallet's derived key at its path is skipped as
+// a foreign origin without signing or modifying the packet.
+func TestSignPsbtSkipsTaprootFalseBaseKeySuccess(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: Construct a tweaked Taproot output whose derivation record
+	// names falseBase at a wallet path.
+	_, walletPub := deriveLeafKeys(t, testAccountXPrv(t), 0, 0)
+	seven := new(btcec.ModNScalar).SetInt(7)
+	singleTweak, err := NewAddTweak(testScalarBytes(seven))
+	require.NoError(t, err)
+
+	var fourteenG, walletPoint, falsePoint btcec.JacobianPoint
+	btcec.ScalarBaseMultNonConst(
+		new(btcec.ModNScalar).SetInt(14), &fourteenG,
+	)
+	walletPub.AsJacobian(&walletPoint)
+	btcec.AddNonConst(&walletPoint, &fourteenG, &falsePoint)
+	falsePoint.ToAffine()
+	falseBase := btcec.NewPublicKey(&falsePoint.X, &falsePoint.Y)
+
+	utxo := testBip86Output(t, testTweakedKey(t, singleTweak, walletPub))
+	packet := testTaprootSignPacket(t, utxo, nil)
+	packet.Inputs[0].TaprootBip32Derivation[0].XOnlyPubKey =
+		schnorr.SerializePubKey(falseBase)
+	before := clonePacket(packet)
+
+	w, mocks := createUnlockedWalletWithMocks(t)
+	_, _ = expectVaultSigner(
+		t, mocks, waddrmgr.KeyScope{Purpose: 86, Coin: 1},
+		waddrmgr.DerivationPath{},
+	)
+
+	// Act: Submit the packet carrying a non-matching base key origin.
+	result, err := w.SignPsbt(t.Context(), &SignPsbtParams{
+		Packet:      packet,
+		InputTweaks: map[int]KeyTweak{0: singleTweak},
+	})
+
+	// Assert: The foreign-key origin is skipped without signing and the
+	// caller packet remains unchanged.
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Empty(t, result.SignedInputs)
+	mocks.vault.AssertNotCalled(
+		t, "SignDigest", mock.Anything, mock.Anything,
+	)
+	require.Equal(t, before, clonePacket(packet))
+}
+
+// TestSignPsbtSkipsEcdsaDerivedKeyMismatchSuccess tests that an ECDSA record
+// naming a key other than the one the wallet derives at its path is skipped
+// as a foreign origin without signing or changing the packet.
+func TestSignPsbtSkipsEcdsaDerivedKeyMismatchSuccess(t *testing.T) {
 	t.Parallel()
 
 	// Arrange: an input naming a foreign key at a path where the wallet
@@ -2853,22 +2881,23 @@ func TestSignPsbtRejectsEcdsaDerivedKeyMismatch(t *testing.T) {
 		waddrmgr.DerivationPath{},
 	)
 
-	// Act: sign the packet.
-	_, err := w.SignPsbt(t.Context(), &SignPsbtParams{Packet: packet})
+	// Act: Sign the packet whose input origin names a foreign key.
+	result, err := w.SignPsbt(t.Context(), &SignPsbtParams{Packet: packet})
 
-	// Assert: the mismatch is refused before the vault is asked to sign,
-	// and the caller's packet is unchanged.
-	require.ErrorIs(t, err, ErrSigningKeyMismatch)
+	// Assert: The input is skipped cleanly with no signatures produced.
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Empty(t, result.SignedInputs)
 	mocks.vault.AssertNotCalled(
 		t, "SignDigest", mock.Anything, mock.Anything,
 	)
 	require.Equal(t, before, clonePacket(packet))
 }
 
-// TestSignPsbtRejectsTaprootDerivedKeyMismatch tests that a Taproot record
-// naming a key other than the one the wallet derives at its path fails before
-// it is signed, and leaves the caller's packet unchanged.
-func TestSignPsbtRejectsTaprootDerivedKeyMismatch(t *testing.T) {
+// TestSignPsbtSkipsTaprootDerivedKeyMismatchSuccess tests that a Taproot record
+// naming a key other than the one the wallet derives at its path is skipped
+// as a foreign origin without signing or changing the packet.
+func TestSignPsbtSkipsTaprootDerivedKeyMismatchSuccess(t *testing.T) {
 	t.Parallel()
 
 	// Arrange: an input naming a foreign key at a path where the wallet
@@ -2885,12 +2914,13 @@ func TestSignPsbtRejectsTaprootDerivedKeyMismatch(t *testing.T) {
 		waddrmgr.DerivationPath{},
 	)
 
-	// Act: sign the packet.
-	_, err := w.SignPsbt(t.Context(), &SignPsbtParams{Packet: packet})
+	// Act: Sign the packet whose Taproot origin names a foreign key.
+	result, err := w.SignPsbt(t.Context(), &SignPsbtParams{Packet: packet})
 
-	// Assert: the mismatch is refused before the vault is asked to sign,
-	// and the caller's packet is unchanged.
-	require.ErrorIs(t, err, ErrSigningKeyMismatch)
+	// Assert: The input is skipped cleanly with no signatures produced.
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Empty(t, result.SignedInputs)
 	mocks.vault.AssertNotCalled(
 		t, "SignDigest", mock.Anything, mock.Anything,
 	)

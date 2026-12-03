@@ -331,6 +331,15 @@ func keyPathTweak(tweak KeyTweak, base *btcec.PublicKey,
 func (w *Wallet) computeRawSigInVault(ctx context.Context,
 	params *RawSigParams, recordKey []byte) (RawSignature, error) {
 
+	return w.computeRawSigInVaultWithBase(ctx, params, recordKey, nil)
+}
+
+// computeRawSigInVaultWithBase signs a raw input signature through the vault,
+// reusing basePub when the caller already resolved params.Path from the vault.
+func (w *Wallet) computeRawSigInVaultWithBase(ctx context.Context,
+	params *RawSigParams, recordKey []byte,
+	basePub *btcec.PublicKey) (RawSignature, error) {
+
 	sigHash, err := params.Details.inputSigHash(params)
 	if err != nil {
 		return nil, fmt.Errorf("cannot sign transaction: %w", err)
@@ -339,10 +348,12 @@ func (w *Wallet) computeRawSigInVault(ctx context.Context,
 	signer := &vaultInputSigner{
 		vault:  w.keyVault,
 		key:    signing.DerivedKey(params.Path),
+		pubKey: basePub,
 		mapErr: mapDerivedSignErr,
 	}
 
-	if sigHash.taprootKeyPath || recordKey != nil {
+	needsPubKey := sigHash.taprootKeyPath || recordKey != nil
+	if signer.pubKey == nil && needsPubKey {
 		signer.pubKey, err = w.signingPubKey(ctx, params.Path)
 		if err != nil {
 			return nil, err
