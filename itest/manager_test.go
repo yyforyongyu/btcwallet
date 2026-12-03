@@ -888,21 +888,30 @@ func testManagerMultiWalletIsolation(h *bwtest.HarnessTest) {
 	// The shared default name lists exactly each Wallet's own addresses and
 	// balances: the first Wallet's spent funding address, and the second
 	// Wallet's funding and receiving addresses.
-	firstDefault, err := first.ListAddresses(
-		ctx, waddrmgr.DefaultAccountName, addrType,
-	)
+	firstInfo, err := first.GetAddressInfo(ctx, firstFunded[0])
+	require.NoError(h, err)
+	firstDefault, err := first.ListAddresses(ctx, wallet.AddressQuery{
+		AccountName: waddrmgr.DefaultAccountName,
+		AddrType:    &addrType,
+	})
 	require.NoError(h, err)
 	require.Equal(
-		h, []wallet.AddressProperty{{Address: firstFunded[0]}}, firstDefault,
+		h, []wallet.AddressProperty{{AddressInfo: firstInfo}},
+		firstDefault,
 	)
 
-	secondDefault, err := second.ListAddresses(
-		ctx, waddrmgr.DefaultAccountName, addrType,
-	)
+	secondFundedInfo, err := second.GetAddressInfo(ctx, secondFunded[0])
+	require.NoError(h, err)
+	receivingInfo, err := second.GetAddressInfo(ctx, receiving)
+	require.NoError(h, err)
+	secondDefault, err := second.ListAddresses(ctx, wallet.AddressQuery{
+		AccountName: waddrmgr.DefaultAccountName,
+		AddrType:    &addrType,
+	})
 	require.NoError(h, err)
 	require.ElementsMatch(h, []wallet.AddressProperty{
-		{Address: secondFunded[0], Balance: oneBTC},
-		{Address: receiving, Balance: oneBTC - spendFee},
+		{AddressInfo: secondFundedInfo, Balance: oneBTC},
+		{AddressInfo: receivingInfo, Balance: oneBTC - spendFee},
 	}, secondDefault)
 
 	// Act: Stop the Manager and start a fresh one over the same database.
@@ -954,14 +963,16 @@ func testManagerMultiWalletIsolation(h *bwtest.HarnessTest) {
 	require.NoError(h, err)
 	require.Equal(h, secondAccounts, reopenedAccounts)
 
-	reopenedAddresses, err := first.ListAddresses(
-		ctx, waddrmgr.DefaultAccountName, addrType,
-	)
+	reopenedAddresses, err := first.ListAddresses(ctx, wallet.AddressQuery{
+		AccountName: waddrmgr.DefaultAccountName,
+		AddrType:    &addrType,
+	})
 	require.NoError(h, err)
 	require.Equal(h, firstDefault, reopenedAddresses)
-	reopenedAddresses, err = second.ListAddresses(
-		ctx, waddrmgr.DefaultAccountName, addrType,
-	)
+	reopenedAddresses, err = second.ListAddresses(ctx, wallet.AddressQuery{
+		AccountName: waddrmgr.DefaultAccountName,
+		AddrType:    &addrType,
+	})
 	require.NoError(h, err)
 	require.Equal(h, secondDefault, reopenedAddresses)
 

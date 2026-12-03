@@ -105,7 +105,10 @@ func BenchmarkListAddressesAPI(b *testing.B) {
 
 			for b.Loop() {
 				_, err := w.ListAddresses(
-					b.Context(), accountName, addrType,
+					b.Context(), AddressQuery{
+						AccountName: accountName,
+						AddrType:    &addrType,
+					},
 				)
 				require.NoError(b, err)
 			}
@@ -142,10 +145,14 @@ func BenchmarkListAddressesAPI(b *testing.B) {
 				// repeat only the native API operation.
 				ctx := b.Context()
 
+				taprootType := waddrmgr.TaprootPubKey
+				query := AddressQuery{
+					AccountName: "default",
+					AddrType:    &taprootType,
+				}
+
 				return func() error {
-					_, err := w.ListAddresses(
-						ctx, "default", waddrmgr.TaprootPubKey,
-					)
+					_, err := w.ListAddresses(ctx, query)
 
 					return err
 				}

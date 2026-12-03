@@ -1500,7 +1500,10 @@ func TestListAddresses(t *testing.T) {
 			Scope:       &scope,
 			Page:        req,
 		},
-	).Return(addressIter(db.AddressInfo{ScriptPubKey: pkScript})).Once()
+	).Return(addressIter(db.AddressInfo{
+		ScriptPubKey: pkScript,
+		AddrType:     db.WitnessPubKey,
+	})).Once()
 	deps.store.On(
 		"ListUTXOs", mock.Anything, db.ListUtxosQuery{
 			WalletID: w.id,
@@ -1522,15 +1525,18 @@ func TestListAddresses(t *testing.T) {
 
 	// Act: Request public account addresses so the balance aggregation runs
 	// against the returned UTXOs rather than an independently computed sum.
-	addrs, err := w.ListAddresses(
-		t.Context(), waddrmgr.DefaultAccountName, waddrmgr.WitnessPubKey,
-	)
+	witnessType := waddrmgr.WitnessPubKey
+	addrs, err := w.ListAddresses(t.Context(), AddressQuery{
+		AccountName: waddrmgr.DefaultAccountName,
+		AddrType:    &witnessType,
+	})
 	require.NoError(t, err)
 
 	// Assert: The same-script contingent change contributes no safe funds;
 	// the address still reports its ordinary 1000-sat balance.
 	require.Len(t, addrs, 1)
-	require.Equal(t, addr.String(), addrs[0].Address.String())
+	require.Equal(t, addr.String(), addrs[0].Addr.String())
+	require.Equal(t, waddrmgr.WitnessPubKey, addrs[0].AddrType)
 	require.Equal(t, btcutil.Amount(1000), addrs[0].Balance)
 }
 
@@ -1575,9 +1581,11 @@ func TestListAddressesUnknownAccount(t *testing.T) {
 			}).Return(nil, tc.storeErr).Once()
 
 			// Act: list the unknown account.
-			addrs, err := w.ListAddresses(
-				t.Context(), accountName, waddrmgr.WitnessPubKey,
-			)
+			witnessType := waddrmgr.WitnessPubKey
+			addrs, err := w.ListAddresses(t.Context(), AddressQuery{
+				AccountName: accountName,
+				AddrType:    &witnessType,
+			})
 
 			// Assert: the public miss identity and no listing.
 			require.ErrorIs(t, err, ErrAccountNotFound)
@@ -1639,13 +1647,14 @@ func TestListAddressesImportedAlias(t *testing.T) {
 		HasScript:    true,
 	})).Once()
 
-	addrs, err := w.ListAddresses(
-		t.Context(), db.DefaultImportedAccountName,
-		waddrmgr.WitnessPubKey,
-	)
+	witnessType := waddrmgr.WitnessPubKey
+	addrs, err := w.ListAddresses(t.Context(), AddressQuery{
+		AccountName: db.DefaultImportedAccountName,
+		AddrType:    &witnessType,
+	})
 	require.NoError(t, err)
 	require.Len(t, addrs, 1)
-	require.Equal(t, witnessAddr.String(), addrs[0].Address.String())
+	require.Equal(t, witnessAddr.String(), addrs[0].Addr.String())
 	require.Equal(t, btcutil.Amount(1000), addrs[0].Balance)
 }
 
@@ -3445,4 +3454,82 @@ func TestNewAddressKVDBWatchesOnActiveSubscription(t *testing.T) {
 	// before NewAddress returns.
 	require.NoError(t, err)
 	require.Equal(t, info.Addr, watchedAddr)
+}
+
+// TestListAddressesCustomNoChainSyncScopeSuccess verifies that ListAddresses
+// supports querying custom NoChainSync scopes directly via AddressQuery.Scope
+// and returns full embedded AddressInfo metadata for allocated keys.
+func TestListAddressesCustomNoChainSyncScopeSuccess(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: Create an unlocked SQLite wallet with a custom purpose-1017
+	// NoChainSync account and allocate one external and one internal key.
+	m := testSQLiteManager(t)
+	params := sqliteCreateParams(t)
+	w, err := m.Create(params)
+	require.NoError(t, err)
+
+	err = w.Unlock(t.Context(), UnlockRequest{
+		Passphrase: params.PrivatePassphrase,
+		Timeout:    -1,
+	})
+	require.NoError(t, err)
+
+	customScope := waddrmgr.KeyScope{
+		Purpose: 1017,
+		Coin:    chainParams.HDCoinType,
+	}
+	num := AccountNumber(0)
+	schema := waddrmgr.ScopeAddrMap[waddrmgr.KeyScopeBIP0084]
+	acct, err := w.NewAccount(t.Context(), NewAccountParams{
+		Scope:         customScope,
+		AccountNumber: &num,
+		AddrSchema:    &schema,
+		Name:          "lnd-custom",
+		NoChainSync:   true,
+	})
+	require.NoError(t, err)
+
+	selector := NewAccountSelectorByName(customScope, acct.AccountName)
+	extKey, err := w.AllocateNextKey(t.Context(), selector, false)
+	require.NoError(t, err)
+
+	intKey, err := w.AllocateNextKey(t.Context(), selector, true)
+	require.NoError(t, err)
+
+	// Act: List addresses using only the custom Scope and AccountName.
+	listed, err := w.ListAddresses(t.Context(), AddressQuery{
+		Scope:       &customScope,
+		AccountName: acct.AccountName,
+	})
+
+	// Assert: Both keys appear with PubKey, Internal, and full Derivation.
+	require.NoError(t, err)
+	require.Len(t, listed, 2)
+
+	byBranch := make(map[bool]AddressProperty, 2)
+	for _, prop := range listed {
+		byBranch[prop.Internal] = prop
+	}
+
+	require.Contains(t, byBranch, false)
+	require.Contains(t, byBranch, true)
+
+	extProp := byBranch[false]
+	require.NotNil(t, extProp.Addr)
+	require.Equal(t, extKey.PubKey, extProp.PubKey)
+	require.NotNil(t, extProp.Derivation)
+	require.Equal(t, customScope, extProp.Derivation.KeyScope)
+	require.Equal(t, extKey.Index, extProp.Derivation.Index)
+	require.Equal(t, extKey.Branch, extProp.Derivation.Branch)
+	require.False(t, extProp.Used)
+
+	intProp := byBranch[true]
+	require.NotNil(t, intProp.Addr)
+	require.Equal(t, intKey.PubKey, intProp.PubKey)
+	require.NotNil(t, intProp.Derivation)
+	require.Equal(t, customScope, intProp.Derivation.KeyScope)
+	require.Equal(t, intKey.Index, intProp.Derivation.Index)
+	require.Equal(t, intKey.Branch, intProp.Derivation.Branch)
+	require.False(t, intProp.Used)
 }

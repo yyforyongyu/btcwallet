@@ -1064,7 +1064,9 @@ func listAddressesDeprecated(w *Wallet,
 		}
 
 		allProperties = append(allProperties, AddressProperty{
-			Address: addr,
+			AddressInfo: AddressInfo{
+				Addr: addr,
+			},
 			Balance: balance,
 		})
 	}

@@ -158,9 +158,12 @@ func testAddressManagerRejectPublicKeyImport(h *bwtest.HarnessTest) {
 
 			before := make([][]wallet.AddressProperty, len(addrTypes))
 			for i, addrType := range addrTypes {
-				listed, err := w.ListAddresses(
-					ctx, waddrmgr.ImportedAddrAccountName, addrType,
-				)
+				q := wallet.AddressQuery{
+					AccountName: waddrmgr.
+						ImportedAddrAccountName,
+					AddrType: &addrType,
+				}
+				listed, err := w.ListAddresses(ctx, q)
 				require.NoError(h, err)
 
 				before[i] = listed
@@ -175,9 +178,12 @@ func testAddressManagerRejectPublicKeyImport(h *bwtest.HarnessTest) {
 			require.ErrorIs(h, err, tc.wantErr)
 
 			for i, addrType := range addrTypes {
-				after, err := w.ListAddresses(
-					ctx, waddrmgr.ImportedAddrAccountName, addrType,
-				)
+				q := wallet.AddressQuery{
+					AccountName: waddrmgr.
+						ImportedAddrAccountName,
+					AddrType: &addrType,
+				}
+				after, err := w.ListAddresses(ctx, q)
 				require.NoError(h, err)
 				require.ElementsMatch(h, before[i], after)
 			}
@@ -357,9 +363,12 @@ func testAddressManagerRejectTaprootScriptImport(h *bwtest.HarnessTest) {
 
 			before := make([][]wallet.AddressProperty, len(addrTypes))
 			for i, addrType := range addrTypes {
-				listed, err := w.ListAddresses(
-					ctx, waddrmgr.ImportedAddrAccountName, addrType,
-				)
+				q := wallet.AddressQuery{
+					AccountName: waddrmgr.
+						ImportedAddrAccountName,
+					AddrType: &addrType,
+				}
+				listed, err := w.ListAddresses(ctx, q)
 				require.NoError(h, err)
 
 				before[i] = listed
@@ -376,9 +385,12 @@ func testAddressManagerRejectTaprootScriptImport(h *bwtest.HarnessTest) {
 			require.Zero(h, info)
 
 			for i, addrType := range addrTypes {
-				after, err := w.ListAddresses(
-					ctx, waddrmgr.ImportedAddrAccountName, addrType,
-				)
+				q := wallet.AddressQuery{
+					AccountName: waddrmgr.
+						ImportedAddrAccountName,
+					AddrType: &addrType,
+				}
+				after, err := w.ListAddresses(ctx, q)
 				require.NoError(h, err)
 				require.ElementsMatch(h, before[i], after)
 			}
@@ -480,15 +492,17 @@ func testAddressManagerAllocateKey(h *bwtest.HarnessTest) {
 		require.Equal(h, want, info)
 		wantInfo = append(wantInfo, want)
 		wantList = append(wantList, wallet.AddressProperty{
-			Address: want.Addr,
+			AddressInfo: want,
 		})
 	}
 
 	// The account-filtered list proves membership and zero balances without
 	// assuming an ordering contract for the two allocated branches.
-	listed, err := manager.ListAddresses(
-		ctx, account.AccountName, account.AddrSchema.ExternalAddrType,
-	)
+	extType := account.AddrSchema.ExternalAddrType
+	listed, err := manager.ListAddresses(ctx, wallet.AddressQuery{
+		AccountName: account.AccountName,
+		AddrType:    &extType,
+	})
 	require.NoError(h, err)
 	require.ElementsMatch(h, wantList, listed)
 
@@ -505,9 +519,10 @@ func testAddressManagerAllocateKey(h *bwtest.HarnessTest) {
 		require.Equal(h, want, info)
 	}
 
-	listed, err = manager.ListAddresses(
-		ctx, account.AccountName, account.AddrSchema.ExternalAddrType,
-	)
+	listed, err = manager.ListAddresses(ctx, wallet.AddressQuery{
+		AccountName: account.AccountName,
+		AddrType:    &extType,
+	})
 	require.NoError(h, err)
 	require.ElementsMatch(h, wantList, listed)
 }
@@ -749,9 +764,11 @@ func testAddressManagerAllocateBatch(h *bwtest.HarnessTest) {
 			require.Zero(h, account.ExternalKeyCount)
 			require.Zero(h, account.InternalKeyCount)
 
-			listed, err := w.ListAddresses(
-				ctx, accountName, waddrmgr.WitnessPubKey,
-			)
+			witnessType := waddrmgr.WitnessPubKey
+			listed, err := w.ListAddresses(ctx, wallet.AddressQuery{
+				AccountName: accountName,
+				AddrType:    &witnessType,
+			})
 			require.NoError(h, err)
 			require.Empty(h, listed)
 
@@ -782,7 +799,7 @@ func testAddressManagerAllocateBatch(h *bwtest.HarnessTest) {
 			wantList := make([]wallet.AddressProperty, 0, tc.count)
 			for _, info := range want[:tc.count] {
 				wantList = append(wantList, wallet.AddressProperty{
-					Address: info.Addr,
+					AddressInfo: info,
 				})
 			}
 
@@ -799,9 +816,11 @@ func testAddressManagerAllocateBatch(h *bwtest.HarnessTest) {
 					require.Equal(h, expected, info)
 				}
 
-				listed, err := w.ListAddresses(
-					ctx, accountName, waddrmgr.WitnessPubKey,
-				)
+				q := wallet.AddressQuery{
+					AccountName: accountName,
+					AddrType:    &witnessType,
+				}
+				listed, err := w.ListAddresses(ctx, q)
 				require.NoError(h, err)
 				require.ElementsMatch(h, wantList, listed)
 
@@ -897,9 +916,11 @@ func testAddressManagerRejectSQLBatch(h *bwtest.HarnessTest) {
 			_, err = w.GetAddressInfo(ctx, want.Addr)
 			require.ErrorIs(h, err, wallet.ErrAddressNotFound)
 
-			listed, err := w.ListAddresses(
-				ctx, accountName, waddrmgr.WitnessPubKey,
-			)
+			witnessType := waddrmgr.WitnessPubKey
+			listed, err := w.ListAddresses(ctx, wallet.AddressQuery{
+				AccountName: accountName,
+				AddrType:    &witnessType,
+			})
 			require.NoError(h, err)
 			require.Empty(h, listed)
 
@@ -924,9 +945,11 @@ func testAddressManagerRejectSQLBatch(h *bwtest.HarnessTest) {
 				_, err := w.GetAddressInfo(ctx, want.Addr)
 				require.ErrorIs(h, err, wallet.ErrAddressNotFound)
 
-				listed, err := w.ListAddresses(
-					ctx, accountName, waddrmgr.WitnessPubKey,
-				)
+				q := wallet.AddressQuery{
+					AccountName: accountName,
+					AddrType:    &witnessType,
+				}
+				listed, err := w.ListAddresses(ctx, q)
 				require.NoError(h, err)
 				require.Empty(h, listed)
 
@@ -997,9 +1020,11 @@ func testAddressManagerRejectKVDBBatch(h *bwtest.HarnessTest) {
 			_, err = w.GetAddressInfo(ctx, want.Addr)
 			require.ErrorIs(h, err, wallet.ErrAddressNotFound)
 
-			listed, err := w.ListAddresses(
-				ctx, accountName, waddrmgr.WitnessPubKey,
-			)
+			witnessType := waddrmgr.WitnessPubKey
+			listed, err := w.ListAddresses(ctx, wallet.AddressQuery{
+				AccountName: accountName,
+				AddrType:    &witnessType,
+			})
 			require.NoError(h, err)
 			require.Empty(h, listed)
 
@@ -1023,9 +1048,11 @@ func testAddressManagerRejectKVDBBatch(h *bwtest.HarnessTest) {
 				_, err := w.GetAddressInfo(ctx, want.Addr)
 				require.ErrorIs(h, err, wallet.ErrAddressNotFound)
 
-				listed, err := w.ListAddresses(
-					ctx, accountName, waddrmgr.WitnessPubKey,
-				)
+				q := wallet.AddressQuery{
+					AccountName: accountName,
+					AddrType:    &witnessType,
+				}
+				listed, err := w.ListAddresses(ctx, q)
 				require.NoError(h, err)
 				require.Empty(h, listed)
 
@@ -1433,24 +1460,28 @@ func testAddressManagerListAddresses(h *bwtest.HarnessTest) {
 	)
 	require.NoError(h, err)
 
+	external.Used = true
+
 	// The expected addresses come from the account XPub, not from the
 	// allocation results, so the listing is checked against an oracle.
 	wantList := []wallet.AddressProperty{
-		{Address: external.Addr, Balance: oneBTC},
-		{Address: internal.Addr},
+		{AddressInfo: external, Balance: oneBTC},
+		{AddressInfo: internal},
 	}
 
 	// Check the live wallet first, then a fresh one loaded from durable
 	// data, so cached state cannot stand in for persisted rows.
+	fundingType := addressManagerFundingType
 	for _, reopen := range []bool{false, true} {
 		if reopen {
 			w = h.ReloadWallet(w)
 		}
 
 		// Act: list the account's addresses for its address type.
-		listed, err := w.ListAddresses(
-			ctx, waddrmgr.DefaultAccountName, addressManagerFundingType,
-		)
+		listed, err := w.ListAddresses(ctx, wallet.AddressQuery{
+			AccountName: waddrmgr.DefaultAccountName,
+			AddrType:    &fundingType,
+		})
 
 		// Assert: exactly the allocated addresses and balances, with no
 		// ordering contract.
@@ -1510,9 +1541,11 @@ func testAddressManagerListAddressesAccountMiss(h *bwtest.HarnessTest) {
 			)
 
 			// Act: list the account for the address type.
-			listed, err := w.ListAddresses(
-				ctx, tc.accountName, tc.addrType,
-			)
+			addrType := tc.addrType
+			listed, err := w.ListAddresses(ctx, wallet.AddressQuery{
+				AccountName: tc.accountName,
+				AddrType:    &addrType,
+			})
 
 			// Assert: a miss carries the public identity, and only an
 			// existing account may report an empty listing.
@@ -1790,12 +1823,14 @@ func testAddressManagerRawImportTracking(h *bwtest.HarnessTest) {
 		require.True(h, info.Imported)
 		require.Nil(h, info.Derivation)
 		require.Equal(h, tc.addrType, info.AddrType)
-		addresses, err := w.ListAddresses(
-			ctx, waddrmgr.ImportedAddrAccountName, tc.addrType,
-		)
+		addrType := tc.addrType
+		addresses, err := w.ListAddresses(ctx, wallet.AddressQuery{
+			AccountName: waddrmgr.ImportedAddrAccountName,
+			AddrType:    &addrType,
+		})
 		require.NoError(h, err)
 		require.Len(h, addresses, 1)
-		require.Equal(h, tc.addr, addresses[0].Address)
+		require.Equal(h, tc.addr, addresses[0].Addr)
 		require.Equal(h, tc.amount, addresses[0].Balance)
 
 		utxo, err := w.GetUtxo(ctx, tc.outpoint)
@@ -1843,12 +1878,14 @@ func testAddressManagerRawImportTracking(h *bwtest.HarnessTest) {
 		info, err := w.GetAddressInfo(ctx, tc.addr)
 		require.NoError(h, err)
 		require.Equal(h, tc.info, info)
-		addresses, err := w.ListAddresses(
-			ctx, waddrmgr.ImportedAddrAccountName, tc.addrType,
-		)
+		addrType := tc.addrType
+		addresses, err := w.ListAddresses(ctx, wallet.AddressQuery{
+			AccountName: waddrmgr.ImportedAddrAccountName,
+			AddrType:    &addrType,
+		})
 		require.NoError(h, err)
 		require.Len(h, addresses, 1)
-		require.Equal(h, tc.addr, addresses[0].Address)
+		require.Equal(h, tc.addr, addresses[0].Addr)
 		require.Equal(h, tc.amount, addresses[0].Balance)
 
 		// Membership in the unchanged full list also verifies point-read
