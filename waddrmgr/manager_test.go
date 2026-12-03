@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -3531,5 +3532,95 @@ func TestNewScopedKeyManagerCommit(t *testing.T) {
 			require.Contains(t,
 				mgr.ScopesForInternalAddrTypes(schema.InternalAddrType), scope)
 		})
+	}
+}
+
+// TestManagerUnlockConcurrentAccountPropertiesSuccess verifies that concurrent
+// AccountProperties reads inside walletdb.View never race with Manager Unlock
+// and Lock transitions over cached account state and pending deriveOnUnlock.
+func TestManagerUnlockConcurrentAccountPropertiesSuccess(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: Set up a locked manager with a queued locked derivation so
+	// concurrent AccountProperties reads contend with Unlock/Lock.
+	cleanup, db, mgr := setupManager(t)
+	t.Cleanup(cleanup)
+
+	scoped, err := mgr.FetchScopedKeyManager(KeyScopeBIP0084)
+	require.NoError(t, err)
+
+	err = walletdb.Update(db, func(tx walletdb.ReadWriteTx) error {
+		ns := tx.ReadWriteBucket(waddrmgrNamespaceKey)
+		_, nextErr := scoped.NextExternalAddresses(
+			ns, DefaultAccountNum, 1,
+		)
+
+		return nextErr
+	})
+	require.NoError(t, err)
+
+	const (
+		numReaders = 4
+		iterations = 25
+	)
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, numReaders+1)
+
+	// Act: Run concurrent AccountProperties readers inside walletdb.View
+	// alongside repeated Lock/Unlock cycles.
+	readAccountProps := func(tx walletdb.ReadTx) error {
+		ns := tx.ReadBucket(waddrmgrNamespaceKey)
+		_, propErr := scoped.AccountProperties(ns, DefaultAccountNum)
+
+		return propErr
+	}
+	for range numReaders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+
+			for range iterations {
+				viewErr := walletdb.View(db, readAccountProps)
+				if viewErr != nil {
+					errCh <- viewErr
+
+					return
+				}
+			}
+		}()
+	}
+
+	unlockMgr := func(tx walletdb.ReadTx) error {
+		ns := tx.ReadBucket(waddrmgrNamespaceKey)
+
+		return mgr.Unlock(ns, privPassphrase)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+
+		for range iterations {
+			unlockErr := walletdb.View(db, unlockMgr)
+			if unlockErr != nil {
+				errCh <- unlockErr
+
+				return
+			}
+
+			if lockErr := mgr.Lock(); lockErr != nil {
+				errCh <- lockErr
+
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
+	close(errCh)
+
+	// Assert: Every reader and Lock/Unlock cycle succeeded cleanly.
+	for loopErr := range errCh {
+		require.NoError(t, loopErr)
 	}
 }
