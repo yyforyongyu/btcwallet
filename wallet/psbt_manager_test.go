@@ -304,7 +304,7 @@ func TestFetchAndValidateUtxoSuccess(t *testing.T) {
 	}).Return(txDetail, nil)
 
 	// Act: Call fetchAndValidateUtxo with the valid input.
-	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn)
+	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn, false)
 
 	// Assert: Verify that no error occurred and that the returned
 	// transaction and UTXO match the expected values from the store.
@@ -329,7 +329,7 @@ func TestFetchAndValidateUtxoUtxoNotFound(t *testing.T) {
 		OutPoint: outPoint,
 	}).Return(nil, db.ErrUtxoNotFound)
 
-	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn)
+	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn, false)
 	require.ErrorIs(t, err, ErrNotMine)
 	require.Nil(t, tx)
 	require.Nil(t, utxo)
@@ -350,7 +350,7 @@ func TestFetchAndValidateUtxoUtxoStoreError(t *testing.T) {
 		OutPoint: outPoint,
 	}).Return(nil, errDb)
 
-	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn)
+	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn, false)
 	require.ErrorIs(t, err, errDb)
 	require.Nil(t, tx)
 	require.Nil(t, utxo)
@@ -377,7 +377,7 @@ func TestFetchAndValidateUtxoTxNotFound(t *testing.T) {
 		Txid:     txHash,
 	}).Return(nil, db.ErrTxNotFound)
 
-	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn)
+	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn, false)
 	require.ErrorIs(t, err, ErrNotMine)
 	require.Nil(t, tx)
 	require.Nil(t, utxo)
@@ -404,14 +404,14 @@ func TestFetchAndValidateUtxoTxStoreError(t *testing.T) {
 		Txid:     txHash,
 	}).Return(nil, errDb)
 
-	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn)
+	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn, false)
 	require.ErrorIs(t, err, errDb)
 	require.Nil(t, tx)
 	require.Nil(t, utxo)
 }
 
 // TestFetchAndValidateUtxoLocked verifies that the store-backed IsLocked flag
-// prevents PSBT decoration.
+// prevents PSBT funding validation when allowLocked is false.
 func TestFetchAndValidateUtxoLocked(t *testing.T) {
 	t.Parallel()
 
@@ -428,7 +428,7 @@ func TestFetchAndValidateUtxoLocked(t *testing.T) {
 		OutPoint: outPoint,
 	}).Return(utxoInfo, nil)
 
-	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn)
+	tx, utxo, err := w.fetchAndValidateUtxo(t.Context(), txIn, false)
 	require.ErrorIs(t, err, ErrUtxoLocked)
 	require.Nil(t, tx)
 	require.Nil(t, utxo)
@@ -1114,6 +1114,61 @@ func TestDecorateInputsSuccess(t *testing.T) {
 	require.NotNil(t, packet.Inputs[2].WitnessUtxo)
 	require.Equal(t, int64(2000), packet.Inputs[2].WitnessUtxo.Value)
 	require.Len(t, packet.Inputs[2].Bip32Derivation, 1)
+}
+
+// TestDecorateInputsLeasedUtxoSuccess verifies that DecorateInputs decorates
+// pre-leased wallet UTXOs when allowLocked is true on the decoration path.
+func TestDecorateInputsLeasedUtxoSuccess(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: Set up a single leased P2WKH input owned by the wallet.
+	privKey, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	pubKey := privKey.PubKey()
+	p2wkhAddr, err := address.NewAddressWitnessPubKeyHash(
+		address.Hash160(pubKey.SerializeCompressed()), &chainParams,
+	)
+	require.NoError(t, err)
+
+	p2wkhScript, err := txscript.PayToAddrScript(p2wkhAddr)
+	require.NoError(t, err)
+
+	txHash := chainhash.Hash{9}
+	outPoint := wire.OutPoint{Hash: txHash, Index: 0}
+	unsignedTx := &wire.MsgTx{
+		TxIn: []*wire.TxIn{{PreviousOutPoint: outPoint}},
+	}
+	packet, err := psbt.NewFromUnsignedTx(unsignedTx)
+	require.NoError(t, err)
+
+	txOut := &wire.TxOut{Value: 5000, PkScript: p2wkhScript}
+	txDetail := testStoreTxDetail(txHash, txOut)
+	utxoInfo := testStoreUtxoInfo(outPoint, txOut)
+	utxoInfo.IsLocked = true
+
+	w, mocks := createStartedWalletWithMocks(t)
+	mocks.store.On("GetUtxo", mock.Anything, db.GetUtxoQuery{
+		WalletID: w.id,
+		OutPoint: outPoint,
+	}).Return(utxoInfo, nil).Once()
+	mocks.store.On("GetTxDetail", mock.Anything, db.GetTxDetailQuery{
+		WalletID: w.id,
+		Txid:     txHash,
+	}).Return(txDetail, nil).Once()
+	expectSignerDerivedAddressInfo(
+		t, w, mocks, p2wkhAddr, db.WitnessPubKey, pubKey,
+	)
+
+	// Act: Decorate the pre-leased UTXO with skipUnknown=false.
+	decorated, err := w.DecorateInputs(t.Context(), packet, false)
+
+	// Assert: The leased input is decorated cleanly without ErrUtxoLocked.
+	require.NoError(t, err)
+	require.Same(t, packet, decorated)
+	require.NotNil(t, packet.Inputs[0].WitnessUtxo)
+	require.Equal(t, int64(5000), packet.Inputs[0].WitnessUtxo.Value)
+	require.Len(t, packet.Inputs[0].Bip32Derivation, 1)
 }
 
 // TestDecorateInputsTaprootScript preserves imported spending metadata through
