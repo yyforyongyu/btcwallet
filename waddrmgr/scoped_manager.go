@@ -794,11 +794,18 @@ func (s *ScopedKeyManager) ManagedAddressSecret(ns walletdb.ReadBucket,
 	// unexported fields; we deliberately avoid the decrypting accessors.
 	switch a := managedAddr.(type) {
 	case *managedAddress:
-		if len(a.privKeyEncrypted) == 0 {
+		// Guard privKeyEncrypted with privKeyMutex alongside s.mtx so
+		// reads serialize with Unlock's deriveOnUnlock updates and
+		// ConvertToWatchingOnly's zeroing.
+		a.privKeyMutex.Lock()
+		encPriv := bytes.Clone(a.privKeyEncrypted)
+		a.privKeyMutex.Unlock()
+
+		if len(encPriv) == 0 {
 			return nil, nil, false, nil
 		}
 
-		return bytes.Clone(a.privKeyEncrypted), nil, false, nil
+		return encPriv, nil, false, nil
 
 	case encryptedScriptGetter:
 		// All script address types embed baseScriptAddress and thus

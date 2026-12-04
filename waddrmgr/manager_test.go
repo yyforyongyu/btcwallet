@@ -26,6 +26,7 @@ import (
 	"github.com/btcsuite/btcwallet/snacl"
 	"github.com/btcsuite/btcwallet/walletdb"
 	"github.com/davecgh/go-spew/spew"
+	dcrdschnorr "github.com/decred/dcrd/dcrec/secp256k1/v4/schnorr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -3636,4 +3637,298 @@ func TestManagerImportConcurrentLockSuccess(t *testing.T) {
 	gotHeight := mgr.syncState.startBlock.Height
 	mgr.mtx.RUnlock()
 	require.Equal(t, int32(1), gotHeight)
+}
+
+// runConcurrentAddressKeyReads exercises public address-key readers
+// (ManagedPubKeyAddressHasPrivateKey, ManagedAddressSecret, and Validate) for
+// iterations cycles, returning the first unexpected error.
+func runConcurrentAddressKeyReads(db walletdb.DB, scoped *ScopedKeyManager,
+	pendingPubAddr ManagedPubKeyAddress,
+	validatable ValidatableManagedAddress, validatePriv *btcec.PrivateKey,
+	iterations int) error {
+
+	var msg [32]byte
+
+	readAddrSecret := func(tx walletdb.ReadTx) error {
+		ns := tx.ReadBucket(waddrmgrNamespaceKey)
+		_, _, _, secErr := scoped.ManagedAddressSecret(
+			ns, pendingPubAddr.Address(),
+		)
+
+		return secErr
+	}
+
+	for range iterations {
+		_, hasErr := ManagedPubKeyAddressHasPrivateKey(pendingPubAddr)
+		if hasErr != nil {
+			return hasErr
+		}
+
+		secErr := walletdb.View(db, readAddrSecret)
+		if secErr != nil {
+			return secErr
+		}
+
+		// Repopulate validateAddr's cleartext cache whenever the
+		// manager is unlocked so Validate contends with Lock wiping
+		// a.privKeyCT.
+		_, privErr := validatable.PrivKey()
+		if privErr != nil && !IsError(privErr, ErrLocked) {
+			return privErr
+		}
+
+		valErr := validatable.Validate(msg, validatePriv)
+		if valErr != nil && !errors.Is(valErr, ErrInvalidSignature) {
+			return valErr
+		}
+	}
+
+	return nil
+}
+
+// runConcurrentLockUnlockCycles repeatedly unlocks and locks mgr for
+// iterations cycles, returning the first error encountered.
+func runConcurrentLockUnlockCycles(db walletdb.DB, mgr *Manager,
+	iterations int) error {
+
+	unlockMgr := func(tx walletdb.ReadTx) error {
+		ns := tx.ReadBucket(waddrmgrNamespaceKey)
+
+		return mgr.Unlock(ns, privPassphrase)
+	}
+
+	for range iterations {
+		unlockErr := walletdb.View(db, unlockMgr)
+		if unlockErr != nil {
+			return unlockErr
+		}
+
+		lockErr := mgr.Lock()
+		if lockErr != nil {
+			return lockErr
+		}
+	}
+
+	return nil
+}
+
+// TestManagerUnlockConcurrentReadersSuccess verifies that concurrent
+// AccountProperties reads and public address-key readers never race with
+// Manager Unlock and Lock transitions over cached account state, pending
+// deriveOnUnlock entries, and managedAddress private-key fields.
+func TestManagerUnlockConcurrentReadersSuccess(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: Derive one unlocked BIP-0084 address with its private key
+	// for concurrent Validate calls, then lock and queue a second address
+	// in deriveOnUnlock so concurrent readers contend with Unlock/Lock.
+	cleanup, db, mgr := setupManager(t)
+	t.Cleanup(cleanup)
+
+	acctStore, err := mgr.FetchScopedKeyManager(KeyScopeBIP0084)
+	require.NoError(t, err)
+
+	scoped, ok := acctStore.(*ScopedKeyManager)
+	require.True(t, ok)
+
+	err = walletdb.View(db, func(tx walletdb.ReadTx) error {
+		ns := tx.ReadBucket(waddrmgrNamespaceKey)
+
+		return mgr.Unlock(ns, privPassphrase)
+	})
+	require.NoError(t, err)
+
+	nextExternal := func() ManagedAddress {
+		var derived ManagedAddress
+
+		updateErr := walletdb.Update(db, func(
+			tx walletdb.ReadWriteTx) error {
+
+			ns := tx.ReadWriteBucket(waddrmgrNamespaceKey)
+
+			addrs, nextErr := scoped.NextExternalAddresses(
+				ns, DefaultAccountNum, 1,
+			)
+			if nextErr != nil {
+				return nextErr
+			}
+
+			derived = addrs[0]
+
+			return nil
+		})
+		require.NoError(t, updateErr)
+
+		return derived
+	}
+
+	validateAddr := nextExternal()
+
+	validatable, ok := validateAddr.(ValidatableManagedAddress)
+	require.True(t, ok)
+
+	validatePriv, err := validatable.PrivKey()
+	require.NoError(t, err)
+	t.Cleanup(validatePriv.Zero)
+
+	require.NoError(t, mgr.Lock())
+
+	pendingAddr := nextExternal()
+
+	pendingPubAddr, ok := pendingAddr.(ManagedPubKeyAddress)
+	require.True(t, ok)
+
+	const (
+		numPropReaders = 4
+		iterations     = 25
+	)
+
+	var wg sync.WaitGroup
+
+	errCh := make(chan error, numPropReaders+2)
+
+	// Act: Run concurrent AccountProperties readers, public address-key
+	// readers (ManagedPubKeyAddressHasPrivateKey, ManagedAddressSecret,
+	// and Validate), and repeated Unlock/Lock cycles.
+	readAccountProps := func(tx walletdb.ReadTx) error {
+		ns := tx.ReadBucket(waddrmgrNamespaceKey)
+		_, propErr := scoped.AccountProperties(ns, DefaultAccountNum)
+
+		return propErr
+	}
+
+	for range numPropReaders {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			for range iterations {
+				viewErr := walletdb.View(db, readAccountProps)
+				if viewErr != nil {
+					errCh <- viewErr
+
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		readErr := runConcurrentAddressKeyReads(
+			db, scoped, pendingPubAddr, validatable, validatePriv,
+			iterations,
+		)
+		if readErr != nil {
+			errCh <- readErr
+		}
+	}()
+
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		cycleErr := runConcurrentLockUnlockCycles(db, mgr, iterations)
+		if cycleErr != nil {
+			errCh <- cycleErr
+		}
+	}()
+
+	wg.Wait()
+	close(errCh)
+
+	// Assert: Every concurrent AccountProperties read, address-key read,
+	// and Lock/Unlock cycle succeeded without unexpected errors or races.
+	for loopErr := range errCh {
+		require.NoError(t, loopErr)
+	}
+}
+
+// TestManagedAddressValidateLockedError verifies that Validate preserves the
+// per-family error contract after the manager locks and clears privKeyCT:
+// ECDSA scopes return ErrInvalidSignature without looping, and Taproot scopes
+// preserve the wrapped schnorr.ErrPrivateKeyIsZero error chain.
+func TestManagedAddressValidateLockedError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		scope   KeyScope
+		wantErr error
+	}{
+		{
+			name:    "locked witness v0 returns invalid signature",
+			scope:   KeyScopeBIP0084,
+			wantErr: ErrInvalidSignature,
+		},
+		{
+			name:    "locked taproot preserves zero private key error",
+			scope:   KeyScopeBIP0086,
+			wantErr: dcrdschnorr.ErrPrivateKeyIsZero,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Arrange: Derive an unlocked address in the target
+			// scope, retain its private key, then lock the manager
+			// so a.privKeyCT is cleared.
+			cleanup, db, mgr := setupManager(t)
+			t.Cleanup(cleanup)
+
+			scoped, err := mgr.FetchScopedKeyManager(tc.scope)
+			require.NoError(t, err)
+
+			var (
+				validatable ValidatableManagedAddress
+				privKey     *btcec.PrivateKey
+			)
+
+			err = walletdb.Update(db, func(
+				tx walletdb.ReadWriteTx) error {
+
+				ns := tx.ReadWriteBucket(waddrmgrNamespaceKey)
+
+				unlockErr := mgr.Unlock(ns, privPassphrase)
+				if unlockErr != nil {
+					return unlockErr
+				}
+
+				addrs, nextErr := scoped.NextExternalAddresses(
+					ns, DefaultAccountNum, 1,
+				)
+				if nextErr != nil {
+					return nextErr
+				}
+
+				derived, ok := addrs[0].(ValidatableManagedAddress)
+				if !ok {
+					return errors.New("not validatable")
+				}
+
+				validatable = derived
+				privKey, nextErr = validatable.PrivKey()
+
+				return nextErr
+			})
+			require.NoError(t, err)
+			t.Cleanup(privKey.Zero)
+			require.NoError(t, mgr.Lock())
+
+			// Act: Validate the address after Lock cleared its
+			// cleartext key cache.
+			err = validatable.Validate([32]byte{1}, privKey)
+
+			// Assert: The address family's expected sentinel error
+			// is preserved.
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
 }
