@@ -239,6 +239,146 @@ func (q *Queries) GetAddressByScriptPubKey(ctx context.Context, arg GetAddressBy
 	return i, err
 }
 
+const GetAddressByScriptPubKeyWithBalance = `-- name: GetAddressByScriptPubKeyWithBalance :one
+SELECT
+    a.id,
+    da.address_id AS derived_address_id,
+    da.account_id,
+    acc.account_number,
+    -- Admit automatic credits from stored policy without another lookup.
+    acc.no_chain_sync,
+    ks.purpose,
+    ks.coin_type,
+    a.script_type_id,
+    da.address_branch,
+    da.address_index,
+    a.is_derived,
+    acc.is_derived AS account_is_derived,
+    a.script_pub_key,
+    a.pub_key,
+    a.created_at,
+    acc.master_fingerprint,
+    acc.account_name,
+    (s.encrypted_script IS NOT NULL)::BOOLEAN AS has_script,
+    exists(
+        SELECT 1
+        FROM utxos AS u
+        WHERE u.address_id = a.id
+    ) AS is_used,
+    -- Root mode or absent raw private material determines effective custody.
+    (
+        w.is_watch_only
+        OR (
+            NOT a.is_derived
+            AND coalesce(octet_length(s.encrypted_priv_key), 0) = 0
+        )
+    )::BOOLEAN AS is_watch_only,
+    (
+        SELECT coalesce(sum(u.amount), 0)::BIGINT
+        FROM utxos AS u
+        INNER JOIN transactions AS t ON u.tx_id = t.id
+        WHERE
+            u.address_id = a.id
+            AND t.wallet_id = a.wallet_id
+            AND t.tx_status = 1
+            AND (
+                t.block_height IS NOT NULL
+                OR EXISTS (
+                    SELECT 1 FROM eligible_transactions AS eligible
+                    WHERE eligible.wallet_id = t.wallet_id AND eligible.id = t.id
+                )
+            )
+            -- All eligible claimants reserve the credit, even without prior ownership.
+            AND NOT EXISTS (
+                SELECT 1 FROM tx_inputs AS claim
+                INNER JOIN eligible_transactions AS claimant
+                    ON
+                        claim.wallet_id = claimant.wallet_id
+                        AND claim.tx_id = claimant.id
+                WHERE
+                    claim.wallet_id = t.wallet_id
+                    AND claim.prev_tx_hash = t.tx_hash
+                    AND claim.prev_output_index = u.output_index
+            )
+            AND NOT (
+                t.block_height IS NULL
+                AND EXISTS (
+                    SELECT 1 FROM conflict_affected_transactions AS affected
+                    WHERE affected.wallet_id = t.wallet_id AND affected.id = t.id
+                )
+            )
+    ) AS balance
+FROM addresses AS a
+INNER JOIN wallets AS w ON a.wallet_id = w.id
+LEFT JOIN derived_addresses AS da ON a.id = da.address_id
+LEFT JOIN accounts AS acc ON da.account_id = acc.id
+LEFT JOIN key_scopes AS ks ON acc.scope_id = ks.id
+LEFT JOIN address_secrets AS s ON a.id = s.address_id
+WHERE
+    a.script_pub_key = $1
+    AND a.wallet_id = $2
+`
+
+type GetAddressByScriptPubKeyWithBalanceParams struct {
+	ScriptPubKey []byte
+	WalletID     int64
+}
+
+type GetAddressByScriptPubKeyWithBalanceRow struct {
+	ID                int64
+	DerivedAddressID  sql.NullInt64
+	AccountID         sql.NullInt64
+	AccountNumber     sql.NullInt64
+	NoChainSync       sql.NullBool
+	Purpose           sql.NullInt64
+	CoinType          sql.NullInt64
+	ScriptTypeID      int16
+	AddressBranch     sql.NullInt16
+	AddressIndex      sql.NullInt64
+	IsDerived         bool
+	AccountIsDerived  sql.NullBool
+	ScriptPubKey      []byte
+	PubKey            []byte
+	CreatedAt         time.Time
+	MasterFingerprint sql.NullInt64
+	AccountName       sql.NullString
+	HasScript         bool
+	IsUsed            bool
+	IsWatchOnly       bool
+	Balance           int64
+}
+
+// Retrieve one address and sum its credits under the account aggregate's
+// rules. A separate statement lets metadata reads reuse their prepared plan.
+func (q *Queries) GetAddressByScriptPubKeyWithBalance(ctx context.Context, arg GetAddressByScriptPubKeyWithBalanceParams) (GetAddressByScriptPubKeyWithBalanceRow, error) {
+	row := q.db.QueryRow(ctx, GetAddressByScriptPubKeyWithBalance, arg.ScriptPubKey, arg.WalletID)
+	var i GetAddressByScriptPubKeyWithBalanceRow
+	err := row.Scan(
+		&i.ID,
+		&i.DerivedAddressID,
+		&i.AccountID,
+		&i.AccountNumber,
+		&i.NoChainSync,
+		&i.Purpose,
+		&i.CoinType,
+		&i.ScriptTypeID,
+		&i.AddressBranch,
+		&i.AddressIndex,
+		&i.IsDerived,
+		&i.AccountIsDerived,
+		&i.ScriptPubKey,
+		&i.PubKey,
+		&i.CreatedAt,
+		&i.MasterFingerprint,
+		&i.AccountName,
+		&i.HasScript,
+		&i.IsUsed,
+		&i.IsWatchOnly,
+		&i.Balance,
+	)
+	return i, err
+}
+
 const GetAddressSecret = `-- name: GetAddressSecret :one
 SELECT
     a.id AS address_id,
