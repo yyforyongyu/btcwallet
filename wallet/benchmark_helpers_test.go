@@ -1048,14 +1048,14 @@ func accountResultToInfo(w *Wallet, account AccountResult) db.AccountInfo {
 // TotalReceivedForAddr APIs to satisfy the same contract as ListAddresses by
 // calling the old APIs and aggregating the results with balances.
 func listAddressesDeprecated(w *Wallet,
-	accountID uint32) ([]AddressProperty, error) {
+	accountID uint32) ([]AddressInfo, error) {
 
 	addresses, err := w.AccountAddresses(accountID)
 	if err != nil {
 		return nil, err
 	}
 
-	allProperties := make([]AddressProperty, 0, len(addresses))
+	allProperties := make([]AddressInfo, 0, len(addresses))
 
 	for _, addr := range addresses {
 		balance, err := w.TotalReceivedForAddr(addr, 0)
@@ -1063,8 +1063,8 @@ func listAddressesDeprecated(w *Wallet,
 			return nil, err
 		}
 
-		allProperties = append(allProperties, AddressProperty{
-			Address: addr,
+		allProperties = append(allProperties, AddressInfo{
+			Addr:    addr,
 			Balance: balance,
 		})
 	}
