@@ -172,19 +172,61 @@ SELECT
             NOT a.is_derived
             AND coalesce(octet_length(s.encrypted_priv_key), 0) = 0
         )
-    )::BOOLEAN AS is_watch_only
+    )::BOOLEAN AS is_watch_only,
+    CASE
+        WHEN $1::BOOLEAN
+            THEN (
+                SELECT coalesce(sum(u.amount), 0)::BIGINT
+                FROM utxos AS u
+                INNER JOIN transactions AS t ON u.tx_id = t.id
+                WHERE
+                    u.address_id = a.id
+                    AND t.wallet_id = a.wallet_id
+                    AND t.tx_status = 1
+                    AND (
+                        t.block_height IS NOT NULL
+                        OR EXISTS (
+                            SELECT 1 FROM eligible_transactions AS eligible
+                            WHERE eligible.wallet_id = t.wallet_id AND eligible.id = t.id
+                        )
+                    )
+                    -- All eligible claimants reserve the credit, even without prior ownership.
+                    AND NOT EXISTS (
+                        SELECT 1 FROM tx_inputs AS claim
+                        INNER JOIN eligible_transactions AS claimant
+                            ON
+                                claim.wallet_id = claimant.wallet_id
+                                AND claim.tx_id = claimant.id
+                        WHERE
+                            claim.wallet_id = t.wallet_id
+                            AND claim.prev_tx_hash = t.tx_hash
+                            AND claim.prev_output_index = u.output_index
+                    )
+                    AND NOT (
+                        t.block_height IS NULL
+                        AND EXISTS (
+                            SELECT 1 FROM conflict_affected_transactions AS affected
+                            WHERE affected.wallet_id = t.wallet_id AND affected.id = t.id
+                        )
+                    )
+            )
+        ELSE 0::BIGINT
+    END AS balance
 FROM addresses AS a
 INNER JOIN wallets AS w ON a.wallet_id = w.id
 LEFT JOIN derived_addresses AS da ON a.id = da.address_id
 LEFT JOIN accounts AS acc ON da.account_id = acc.id
 LEFT JOIN key_scopes AS ks ON acc.scope_id = ks.id
 LEFT JOIN address_secrets AS s ON a.id = s.address_id
-WHERE a.script_pub_key = $1 AND a.wallet_id = $2
+WHERE
+    a.script_pub_key = $2
+    AND a.wallet_id = $3
 `
 
 type GetAddressByScriptPubKeyParams struct {
-	ScriptPubKey []byte
-	WalletID     int64
+	IncludeBalance bool
+	ScriptPubKey   []byte
+	WalletID       int64
 }
 
 type GetAddressByScriptPubKeyRow struct {
@@ -208,11 +250,14 @@ type GetAddressByScriptPubKeyRow struct {
 	HasScript         bool
 	IsUsed            bool
 	IsWatchOnly       bool
+	Balance           int64
 }
 
 // Retrieves an address by its script pubkey and wallet.
+// When requested, sum its credits under the account aggregate's rules.
+// Metadata-only lookups skip the credit sum.
 func (q *Queries) GetAddressByScriptPubKey(ctx context.Context, arg GetAddressByScriptPubKeyParams) (GetAddressByScriptPubKeyRow, error) {
-	row := q.db.QueryRow(ctx, GetAddressByScriptPubKey, arg.ScriptPubKey, arg.WalletID)
+	row := q.db.QueryRow(ctx, GetAddressByScriptPubKey, arg.IncludeBalance, arg.ScriptPubKey, arg.WalletID)
 	var i GetAddressByScriptPubKeyRow
 	err := row.Scan(
 		&i.ID,
@@ -235,6 +280,7 @@ func (q *Queries) GetAddressByScriptPubKey(ctx context.Context, arg GetAddressBy
 		&i.HasScript,
 		&i.IsUsed,
 		&i.IsWatchOnly,
+		&i.Balance,
 	)
 	return i, err
 }
