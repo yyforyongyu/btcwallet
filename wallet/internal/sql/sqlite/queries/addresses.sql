@@ -190,6 +190,14 @@ RETURNING id, created_at;
 -- name: ListAddressesByAccount :many
 -- Lists HD-derived addresses for an account identified by wallet_id, key scope
 -- (purpose/coin_type), and account name, ordered by address ID.
+--
+-- Performance:
+-- - The scalar subquery resolves the account once, so the page is a range
+--   scan of idx_derived_addresses_account_address that already yields
+--   address ID order. The scan stops after page_limit rows instead of joining
+--   and sorting every derived address in the wallet on each page.
+-- - Address IDs start at 1, so a NULL cursor becomes 0 and keeps the cursor a
+--   sargable range bound instead of an OR that disables the index range.
 SELECT
     a.id,
     da.address_id AS derived_address_id,
@@ -222,23 +230,105 @@ FROM derived_addresses AS da
 INNER JOIN addresses AS a ON da.address_id = a.id
 INNER JOIN accounts AS acc ON da.account_id = acc.id
 INNER JOIN key_scopes AS ks ON acc.scope_id = ks.id
-INNER JOIN wallets AS w ON a.wallet_id = w.id
+INNER JOIN wallets AS w ON acc.wallet_id = w.id
 LEFT JOIN address_secrets AS s ON a.id = s.address_id
 WHERE
-    da.wallet_id = sqlc.arg('wallet_id')
-    AND ks.purpose = sqlc.arg('purpose')
-    AND ks.coin_type = sqlc.arg('coin_type')
-    AND acc.account_name = sqlc.arg('account_name')
+    da.account_id = (
+        SELECT target.id
+        FROM accounts AS target
+        INNER JOIN key_scopes AS target_scope
+            ON target.scope_id = target_scope.id
+        WHERE
+            target.wallet_id = sqlc.arg('wallet_id')
+            AND target_scope.wallet_id = sqlc.arg('wallet_id')
+            AND target_scope.purpose = sqlc.arg('purpose')
+            AND target_scope.coin_type = sqlc.arg('coin_type')
+            AND target.account_name = sqlc.arg('account_name')
+    )
     -- sqlc.arg()/sqlc.narg() calls are bind parameters, not column
     -- references; the RF02 suppression below silences a false-positive
     -- from sqlfluff, which cannot distinguish sqlc pseudo-functions
     -- from column names in a multi-table JOIN context.
-    AND (
-        sqlc.narg('cursor_id') IS NULL -- noqa: RF02
-        OR da.address_id > sqlc.narg('cursor_id') -- noqa: RF02
+    AND da.address_id > coalesce(
+        cast(sqlc.narg('cursor_id') AS INTEGER), 0 -- noqa: RF02
     )
 ORDER BY da.address_id
 LIMIT sqlc.arg('page_limit');
+
+-- name: ListAddressBalancesByAccount :many
+-- Sums the current credits of each address in one account.
+--
+-- How:
+-- - Counts the same credits as ListUtxos for this account: published
+--   creators that are eligible and not claimed by an eligible spender.
+-- - Drops credits whose creator is conflict-affected, matching the
+--   has_conflicting_tx exclusion applied by ListAddresses balances.
+-- - Addresses without counted credits produce no row.
+-- Performance:
+-- - The scalar subquery resolves the account once; credits are reached
+--   through idx_derived_addresses_account_address and idx_utxos_by_address,
+--   so other accounts' credits are never read.
+-- - Confirmed creators are always eligible and never conflict-affected, so
+--   the block_height guards skip both view probes for them.
+-- - Aggregating in SQL returns one row per funded address instead of one
+--   row per credit.
+-- - Grouping by da.address_id follows the order the account index scan
+--   already yields, so SQLite needs no temporary B-tree for the GROUP BY.
+-- - The script is read once per result row, so addresses rows are read
+--   only for addresses with counted credits, not for every derived address
+--   in the account.
+SELECT
+    cast(sum(u.amount) AS INTEGER) AS balance,
+    (
+        SELECT a.script_pub_key
+        FROM addresses AS a
+        WHERE a.id = da.address_id
+    ) AS script_pub_key
+FROM derived_addresses AS da
+INNER JOIN utxos AS u ON da.address_id = u.address_id
+INNER JOIN transactions AS t ON u.tx_id = t.id
+WHERE
+    da.account_id = (
+        SELECT target.id
+        FROM accounts AS target
+        INNER JOIN key_scopes AS target_scope
+            ON target.scope_id = target_scope.id
+        WHERE
+            target.wallet_id = sqlc.arg('wallet_id')
+            AND target_scope.wallet_id = sqlc.arg('wallet_id')
+            AND target_scope.purpose = sqlc.arg('purpose')
+            AND target_scope.coin_type = sqlc.arg('coin_type')
+            AND target.account_name = sqlc.arg('account_name')
+    )
+    AND t.wallet_id = sqlc.arg('wallet_id')
+    AND t.tx_status = 1
+    AND (
+        t.block_height IS NOT NULL
+        OR EXISTS (
+            SELECT 1 FROM eligible_transactions AS eligible
+            WHERE eligible.wallet_id = t.wallet_id AND eligible.id = t.id
+        )
+    )
+    -- All eligible claimants reserve the credit, even without prior ownership.
+    AND NOT EXISTS (
+        SELECT 1 FROM tx_inputs AS claim
+        INNER JOIN eligible_transactions AS claimant
+            ON
+                claim.wallet_id = claimant.wallet_id
+                AND claim.tx_id = claimant.id
+        WHERE
+            claim.wallet_id = t.wallet_id
+            AND claim.prev_tx_hash = t.tx_hash
+            AND claim.prev_output_index = u.output_index
+    )
+    AND NOT (
+        t.block_height IS NULL
+        AND EXISTS (
+            SELECT 1 FROM conflict_affected_transactions AS affected
+            WHERE affected.wallet_id = t.wallet_id AND affected.id = t.id
+        )
+    )
+GROUP BY da.address_id;
 
 -- name: GetOldestUnusedAddress :one
 -- Returns the unused HD-derived child with the lowest derivation index on one

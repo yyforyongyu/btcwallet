@@ -423,6 +423,113 @@ func (q *Queries) InsertAddressSecret(ctx context.Context, arg InsertAddressSecr
 	return err
 }
 
+const ListAddressBalancesByAccount = `-- name: ListAddressBalancesByAccount :many
+SELECT
+    a.script_pub_key,
+    sum(u.amount)::BIGINT AS balance
+FROM derived_addresses AS da
+INNER JOIN addresses AS a ON da.address_id = a.id
+INNER JOIN utxos AS u ON a.id = u.address_id
+INNER JOIN transactions AS t ON u.tx_id = t.id
+WHERE
+    da.account_id = (
+        SELECT target.id
+        FROM accounts AS target
+        INNER JOIN key_scopes AS target_scope
+            ON target.scope_id = target_scope.id
+        WHERE
+            target.wallet_id = $1
+            AND target_scope.wallet_id = $1
+            AND target_scope.purpose = $2
+            AND target_scope.coin_type = $3
+            AND target.account_name = $4
+    )
+    AND t.wallet_id = $1
+    AND t.tx_status = 1
+    AND (
+        t.block_height IS NOT NULL
+        OR EXISTS (
+            SELECT 1 FROM eligible_transactions AS eligible
+            WHERE eligible.wallet_id = t.wallet_id AND eligible.id = t.id
+        )
+    )
+    -- All eligible claimants reserve the credit, even without prior ownership.
+    AND NOT EXISTS (
+        SELECT 1 FROM tx_inputs AS claim
+        INNER JOIN eligible_transactions AS claimant
+            ON
+                claim.wallet_id = claimant.wallet_id
+                AND claim.tx_id = claimant.id
+        WHERE
+            claim.wallet_id = t.wallet_id
+            AND claim.prev_tx_hash = t.tx_hash
+            AND claim.prev_output_index = u.output_index
+    )
+    AND NOT (
+        t.block_height IS NULL
+        AND EXISTS (
+            SELECT 1 FROM conflict_affected_transactions AS affected
+            WHERE affected.wallet_id = t.wallet_id AND affected.id = t.id
+        )
+    )
+GROUP BY a.id
+`
+
+type ListAddressBalancesByAccountParams struct {
+	WalletID    int64
+	Purpose     int64
+	CoinType    int64
+	AccountName string
+}
+
+type ListAddressBalancesByAccountRow struct {
+	ScriptPubKey []byte
+	Balance      int64
+}
+
+// Sums the current credits of each address in one account.
+//
+// How:
+//   - Counts the same credits as ListUtxos for this account: published
+//     creators that are eligible and not claimed by an eligible spender.
+//   - Drops credits whose creator is conflict-affected, matching the
+//     has_conflicting_tx exclusion applied by ListAddresses balances.
+//   - Addresses without counted credits produce no row.
+//
+// Performance:
+//   - The scalar subquery resolves the account once; credits are reached
+//     through idx_derived_addresses_account_address and idx_utxos_by_address,
+//     so other accounts' credits are never read.
+//   - Confirmed creators are always eligible and never conflict-affected, so
+//     the block_height guards skip both view probes for them. Without the
+//     guards a generic plan probes the conflict view for every credit.
+//   - Aggregating in SQL returns one row per funded address instead of one
+//     row per credit.
+func (q *Queries) ListAddressBalancesByAccount(ctx context.Context, arg ListAddressBalancesByAccountParams) ([]ListAddressBalancesByAccountRow, error) {
+	rows, err := q.db.Query(ctx, ListAddressBalancesByAccount,
+		arg.WalletID,
+		arg.Purpose,
+		arg.CoinType,
+		arg.AccountName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAddressBalancesByAccountRow
+	for rows.Next() {
+		var i ListAddressBalancesByAccountRow
+		if err := rows.Scan(&i.ScriptPubKey, &i.Balance); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ListAddressesByAccount = `-- name: ListAddressesByAccount :many
 SELECT
     a.id,
@@ -445,30 +552,40 @@ SELECT
     acc.master_fingerprint,
     w.is_watch_only AS wallet_is_watch_only,
     (s.encrypted_script IS NOT NULL)::BOOLEAN AS has_script,
-    exists(
-        SELECT 1
-        FROM utxos AS u
-        WHERE u.address_id = a.id
-    ) AS is_used
+    (used.address_id IS NOT NULL)::BOOLEAN AS is_used
 FROM derived_addresses AS da
 INNER JOIN addresses AS a ON da.address_id = a.id
 INNER JOIN accounts AS acc ON da.account_id = acc.id
 INNER JOIN key_scopes AS ks ON acc.scope_id = ks.id
-INNER JOIN wallets AS w ON a.wallet_id = w.id
+INNER JOIN wallets AS w ON acc.wallet_id = w.id
 LEFT JOIN address_secrets AS s ON a.id = s.address_id
+LEFT JOIN LATERAL (
+    SELECT u.address_id
+    FROM utxos AS u
+    WHERE u.address_id = a.id
+    -- Every candidate shares this key; the ordering only satisfies AM09.
+    ORDER BY u.address_id
+    LIMIT 1
+) AS used ON TRUE
 WHERE
-    da.wallet_id = $1
-    AND ks.purpose = $2
-    AND ks.coin_type = $3
-    AND acc.account_name = $4
+    da.account_id = (
+        SELECT target.id
+        FROM accounts AS target
+        INNER JOIN key_scopes AS target_scope
+            ON target.scope_id = target_scope.id
+        WHERE
+            target.wallet_id = $1
+            AND target_scope.wallet_id = $1
+            AND target_scope.purpose = $2
+            AND target_scope.coin_type = $3
+            AND target.account_name = $4
+    )
     -- sqlc.arg()/sqlc.narg() calls are bind parameters, not column
     -- references; the RF02 suppression below silences a false-positive
     -- from sqlfluff, which cannot distinguish sqlc pseudo-functions
     -- from column names in a multi-table JOIN context.
-    AND (
-        $5::BIGINT IS NULL -- noqa: RF02
-        OR da.address_id > $5::BIGINT -- noqa: RF02
-    )
+    AND da.address_id > coalesce($5::BIGINT, 0) -- noqa: RF02
+    AND a.id > coalesce($5::BIGINT, 0) -- noqa: RF02
 ORDER BY da.address_id
 LIMIT $6::BIGINT
 `
@@ -507,6 +624,20 @@ type ListAddressesByAccountRow struct {
 
 // Lists HD-derived addresses for an account identified by wallet_id, key scope
 // (purpose/coin_type), and account name, ordered by address ID.
+//
+// Performance:
+//   - The scalar subquery resolves the account once, so the page is a range
+//     scan of idx_derived_addresses_account_address that already yields
+//     address ID order. The scan stops after page_limit rows instead of joining
+//     and sorting every derived address in the wallet on each page.
+//   - Address IDs start at 1, so a NULL cursor becomes 0 and keeps the cursor a
+//     sargable range bound instead of an OR that disables the index range.
+//   - a.id repeats the cursor bound because the planner may merge-join on the
+//     addresses primary key; the bound starts that scan at the page.
+//   - is_used is still derived from utxos (ADR 0011), but through a lateral
+//     probe that reads one idx_utxos_by_address entry per listed address. With
+//     a plain EXISTS the planner builds a hash over the entire utxos table on
+//     every page instead.
 func (q *Queries) ListAddressesByAccount(ctx context.Context, arg ListAddressesByAccountParams) ([]ListAddressesByAccountRow, error) {
 	rows, err := q.db.Query(ctx, ListAddressesByAccount,
 		arg.WalletID,

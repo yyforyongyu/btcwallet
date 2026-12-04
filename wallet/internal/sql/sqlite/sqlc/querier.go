@@ -369,10 +369,40 @@ type Querier interface {
 	// - Restricts first by wallet and expiration, then joins only the surviving
 	//   lease rows back to utxos/transactions.
 	ListActiveUtxoLeases(ctx context.Context, arg ListActiveUtxoLeasesParams) ([]ListActiveUtxoLeasesRow, error)
+	// Sums the current credits of each address in one account.
+	//
+	// How:
+	// - Counts the same credits as ListUtxos for this account: published
+	//   creators that are eligible and not claimed by an eligible spender.
+	// - Drops credits whose creator is conflict-affected, matching the
+	//   has_conflicting_tx exclusion applied by ListAddresses balances.
+	// - Addresses without counted credits produce no row.
+	// Performance:
+	// - The scalar subquery resolves the account once; credits are reached
+	//   through idx_derived_addresses_account_address and idx_utxos_by_address,
+	//   so other accounts' credits are never read.
+	// - Confirmed creators are always eligible and never conflict-affected, so
+	//   the block_height guards skip both view probes for them.
+	// - Aggregating in SQL returns one row per funded address instead of one
+	//   row per credit.
+	// - Grouping by da.address_id follows the order the account index scan
+	//   already yields, so SQLite needs no temporary B-tree for the GROUP BY.
+	// - The script is read once per result row, so addresses rows are read
+	//   only for addresses with counted credits, not for every derived address
+	//   in the account.
+	ListAddressBalancesByAccount(ctx context.Context, arg ListAddressBalancesByAccountParams) ([]ListAddressBalancesByAccountRow, error)
 	// Returns all address types ordered by ID.
 	ListAddressTypes(ctx context.Context) ([]AddressType, error)
 	// Lists HD-derived addresses for an account identified by wallet_id, key scope
 	// (purpose/coin_type), and account name, ordered by address ID.
+	//
+	// Performance:
+	// - The scalar subquery resolves the account once, so the page is a range
+	//   scan of idx_derived_addresses_account_address that already yields
+	//   address ID order. The scan stops after page_limit rows instead of joining
+	//   and sorting every derived address in the wallet on each page.
+	// - Address IDs start at 1, so a NULL cursor becomes 0 and keeps the cursor a
+	//   sargable range bound instead of an OR that disables the index range.
 	ListAddressesByAccount(ctx context.Context, arg ListAddressesByAccountParams) ([]ListAddressesByAccountRow, error)
 	// Resolves a batch of script pubkeys to the wallet-owned address rows in a
 	// single query. Returns one row per matching script; scripts with no matching
