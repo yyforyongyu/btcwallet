@@ -14,6 +14,14 @@ bench_out=${6:-/tmp/btcwallet-bench}
 # method installs its selectors. The method label groups its artifacts.
 bench_pkg=${BENCH_PACKAGE:-}
 bench_case=${BENCH_CASE:-}
+
+# External packages use the saved schema key from btcwallet's source tree,
+# which is absent when the runner mounts another repository as /build.
+bench_schema_key=${BENCH_SCHEMA_KEY:-}
+if [[ -n "$bench_schema_key" && ! "$bench_schema_key" =~ ^[0-9a-f]{64}$ ]]; then
+    echo 'BENCH_SCHEMA_KEY must be a lowercase SHA-256 digest' >&2
+    exit 1
+fi
 if [[ -z "$bench_method" ]]; then
     echo 'Select a method label' >&2
     exit 1
@@ -153,20 +161,29 @@ docker run --rm --cpus=1 --memory=4g --memory-swap=4g \
     -e BENCH_DURATION="$bench_duration" \
     -e BENCH_FIXTURE_REVISION="$bench_fixture_revision" \
     -e BENCH_SCHEMA="$bench_schema" \
+    -e BENCH_SCHEMA_KEY="$bench_schema_key" \
+    -e BENCH_BUILD_TAGS="${BENCH_BUILD_TAGS:-}" \
+    -e BTCWALLET_BENCH_POSTGRES_DSN \
     -e BTCWALLET_BENCH_PROFILE="$bench_profile" \
     -e BTCWALLET_BENCH_PROFILE_DIR=/artifacts \
     "$bench_image" sh -ec '
         go version
-        # Match the fixture build to the selected SQL storage; SQLite is default.
-        bench_tags=
-        if [ "$BENCH_SCHEMA" = pg ]; then bench_tags=test_db_postgres; fi
+        # Keep the native PostgreSQL build tag and enable external RPC packages
+        # with the tags they normally use.
+        bench_tags=$BENCH_BUILD_TAGS
+        if [ "$BENCH_SCHEMA" = pg ]; then
+            bench_tags="$bench_tags test_db_postgres"
+        fi
         go test -tags="$bench_tags" -c -o /artifacts/benchmark.test "$BENCH_PACKAGE"
         # SQL storage compatibility follows bootstrap/migration contents, not
         # queries or executable identity. Legacy and maintained share kvdb.
         fixture_key="lnd-wallet/$BENCH_FIXTURE_REVISION"
         if [ -n "$BENCH_SCHEMA" ]; then
-            schema_key=$(cat wallet/internal/sql/"$BENCH_SCHEMA"/bootstrap/*.sql \
-                wallet/internal/sql/"$BENCH_SCHEMA"/migrations/*.sql | sha256sum)
+            schema_key=$BENCH_SCHEMA_KEY
+            if [ -z "$schema_key" ]; then
+                schema_key=$(cat wallet/internal/sql/"$BENCH_SCHEMA"/bootstrap/*.sql \
+                    wallet/internal/sql/"$BENCH_SCHEMA"/migrations/*.sql | sha256sum)
+            fi
             fixture_key="$fixture_key/${schema_key%% *}"
         fi
         export BTCWALLET_BENCH_FIXTURE_DIR=/fixtures/$fixture_key
