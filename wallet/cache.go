@@ -6,15 +6,20 @@ package wallet
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"iter"
+	"sync"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcwallet/wallet/internal/db"
 	"github.com/btcsuite/btcwallet/wallet/internal/db/page"
+	neutrinocache "github.com/lightninglabs/neutrino/cache"
+	"github.com/lightninglabs/neutrino/cache/lru"
 )
 
 // runtimeCache is the wallet-private seam between wallet managers and the
-// durable db.Store. The initial implementation is a pure pass-through.
-// Real caching with bounded invalidation will land in a later change.
+// durable db.Store. It reuses decoded public keys across metadata reads.
 type runtimeCache interface {
 	// GetAccount returns a single account by query. The result mirrors
 	// the underlying db.AccountStore.GetAccount contract.
@@ -53,23 +58,81 @@ type runtimeCache interface {
 	// contract.
 	IterAddresses(ctx context.Context,
 		query db.ListAddressesQuery) iter.Seq2[db.AddressInfo, error]
+
+	// parseAddressPubKey returns a caller-owned key for the given encoding.
+	parseAddressPubKey(serialized []byte) (*btcec.PublicKey, error)
 }
 
-// storeRuntimeCache is the initial pass-through implementation of
-// runtimeCache. It does not actually cache anything yet; reads delegate to
-// the durable db.Store.
+// storeRuntimeCache reads wallet records directly from db.Store and caches
+// only the immutable results of parsing public-key bytes.
 //
 // TODO(yy): replace this pass-through with a real cache once the bounded
 // invalidation story is designed.
 type storeRuntimeCache struct {
 	// store is the durable persistence layer the cache reads through.
 	store db.Store
+
+	// addressPubKeys keeps recently decoded keys within a fixed capacity.
+	addressPubKeys        *lru.Cache[string, parsedAddressPubKey]
+	addressPubKeyInsertMu sync.Mutex
+}
+
+// parsedAddressPubKey keeps an immutable copy of a decoded key.
+type parsedAddressPubKey struct {
+	key btcec.PublicKey
+}
+
+// addressPubKeyCacheSize bounds the number of decoded keys kept per wallet.
+const addressPubKeyCacheSize = 1024
+
+// Size counts a decoded key as one slot in the bounded cache.
+func (parsedAddressPubKey) Size() (uint64, error) {
+	return 1, nil
 }
 
 // newStoreRuntimeCache constructs a storeRuntimeCache backed by the given
 // store.
 func newStoreRuntimeCache(store db.Store) *storeRuntimeCache {
-	return &storeRuntimeCache{store: store}
+	return &storeRuntimeCache{
+		store: store,
+		addressPubKeys: lru.NewCache[string, parsedAddressPubKey](
+			addressPubKeyCacheSize,
+		),
+	}
+}
+
+// parseAddressPubKey reuses successful decodes of identical key bytes and
+// gives each caller its own key value.
+func (c *storeRuntimeCache) parseAddressPubKey(
+	serialized []byte) (*btcec.PublicKey, error) {
+
+	key := string(serialized)
+	cached, err := c.addressPubKeys.Get(key)
+
+	switch {
+	case err == nil:
+		return &cached.key, nil
+	case !errors.Is(err, neutrinocache.ErrElementNotFound):
+		return nil, fmt.Errorf("read decoded key: %w", err)
+	}
+
+	pubKey, err := btcec.ParsePubKey(serialized)
+	if err != nil {
+		return nil, fmt.Errorf("decode address key: %w", err)
+	}
+
+	// A direct signer lookup can race a managed address read. Serialize
+	// inserts because the LRU checks for replacement before its lock, so
+	// concurrent inserts of the same key could consume two slots.
+	c.addressPubKeyInsertMu.Lock()
+	_, err = c.addressPubKeys.Put(key, parsedAddressPubKey{key: *pubKey})
+	c.addressPubKeyInsertMu.Unlock()
+
+	if err != nil {
+		return nil, fmt.Errorf("cache decoded key: %w", err)
+	}
+
+	return pubKey, nil
 }
 
 // GetAccount delegates to the underlying db.Store.
