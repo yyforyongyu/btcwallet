@@ -42,12 +42,21 @@ var (
 	errNoAddressInPkScript = errors.New("pkScript has no address")
 )
 
-// NewDerivedAddresses rejects batches because legacy allocation cannot provide
-// the SQL transaction contract. Reject before accessing the legacy manager.
-func (s *Store) NewDerivedAddresses(context.Context,
-	db.NewDerivedAddressParams, uint32) ([]db.AddressInfo, error) {
+// NewDerivedAddresses exposes fresh allocation through the existing legacy
+// single-address transaction. Larger batches remain unsupported.
+func (s *Store) NewDerivedAddresses(ctx context.Context,
+	params db.NewDerivedAddressParams, count uint32) ([]db.AddressInfo, error) {
 
-	return nil, db.ErrAccountOperationUnsupported
+	if count != 1 {
+		return nil, db.ErrAccountOperationUnsupported
+	}
+
+	info, err := s.NewDerivedAddress(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+
+	return []db.AddressInfo{*info}, nil
 }
 
 // NewDerivedAddress creates one derived address through the legacy address-

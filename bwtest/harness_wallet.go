@@ -326,8 +326,8 @@ func (h *HarnessTest) NewWalletAddressOfType(w *wallet.Wallet,
 
 // NewWalletAddressesOfType returns count distinct receive addresses of the
 // requested type from the wallet's default account in that type's key scope.
-// SQL backends allocate the whole set as one fresh batch; kvdb, which has no
-// batch allocator, derives each address separately.
+// SQL backends allocate the whole set as one fresh batch. KVDB uses one
+// fresh allocation per address.
 func (h *HarnessTest) NewWalletAddressesOfType(w *wallet.Wallet,
 	addrType waddrmgr.AddressType, count int) []address.Address {
 
@@ -338,23 +338,31 @@ func (h *HarnessTest) NewWalletAddressesOfType(w *wallet.Wallet,
 		return addrs
 	}
 
+	scope, err := addrType.KeyScope()
+	require.NoError(h, err, "failed to resolve address scope")
+
+	h.ensureAccount(w, scope, waddrmgr.DefaultAccountName)
+	selector := wallet.NewAccountSelectorByName(
+		scope, waddrmgr.DefaultAccountName,
+	)
+
+	// The funding fixture needs a distinct script for each output. KVDB
+	// supports only one fresh address per request.
 	if h.dbType == dbNameKvdb {
 		for range count {
-			addrs = append(addrs, h.NewWalletAddressOfType(w, addrType))
+			batch, err := w.NewBulkAddresses(
+				h.Context(), selector, false, 1,
+			)
+			require.NoError(h, err, "failed to create wallet address")
+
+			addrs = append(addrs, batch[0].Addr)
 		}
 
 		return addrs
 	}
 
-	scope, err := addrType.KeyScope()
-	require.NoError(h, err, "failed to resolve address scope")
-
-	h.ensureAccount(w, scope, waddrmgr.DefaultAccountName)
-
 	batch, err := w.NewBulkAddresses(
-		h.Context(), wallet.NewAccountSelectorByName(
-			scope, waddrmgr.DefaultAccountName,
-		), false, uint32(count),
+		h.Context(), selector, false, uint32(count),
 	)
 	require.NoError(h, err, "failed to create wallet addresses")
 
