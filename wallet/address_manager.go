@@ -269,10 +269,10 @@ type AddressManager interface {
 		internal bool, count uint32) ([]AddressInfo, error)
 
 	// NewAddress returns a receiving address for the selected account and
-	// branch (internal when true). SQL wallets return the oldest unused
-	// child, allocating exactly one only when none exists, and register it
-	// before returning. Kvdb allocates the next child on every call.
-	// NoChainSync accounts return ErrAccountOperationUnsupported. Use
+	// branch (internal when true). The wallet returns the oldest unused
+	// child, allocating exactly one only when none exists, and registers it
+	// before returning. NoChainSync accounts return
+	// ErrAccountOperationUnsupported. Use
 	// NewBulkAddresses for deliberate fresh allocation.
 	NewAddress(ctx context.Context, selector AccountSelector,
 		internal bool) (AddressInfo, error)
@@ -716,7 +716,7 @@ type derivationInfoResp struct {
 // Internal selects the change branch. The address type always comes from the
 // stored account schema.
 //
-// SQL wallets return the unused child with the lowest derivation index on the
+// The wallet returns the unused child with the lowest derivation index on the
 // selected branch, so repeated calls reuse the same address until the wallet
 // records it as used. Only when the branch has no unused child is exactly one
 // fresh child allocated, using the same atomic path as NewBulkAddresses. Once
@@ -726,9 +726,7 @@ type derivationInfoResp struct {
 // allocating another. ErrIndeterminateCommit never implies that a child is
 // reusable.
 //
-// Kvdb wallets allocate the next child on every call.
-//
-// For both backends, when a live chain subscription is active, the selected
+// When a live chain subscription is active, the selected
 // address is registered on it before returning (Neutrino keeps its existing
 // history behavior); while catching up or rewinding without a live
 // subscription, the persisted address is registered when the live subscription
@@ -1050,7 +1048,7 @@ func (w *Wallet) handleNewAddress(r newAddressReq) {
 }
 
 // newAddress resolves the receiving account, then selects or allocates one
-// address through the backend-specific path inside its accepted request.
+// address through the Store inside its accepted request.
 func (w *Wallet) newAddress(ctx context.Context, selector AccountSelector,
 	internal bool) (AddressInfo, error) {
 
@@ -1060,13 +1058,9 @@ func (w *Wallet) newAddress(ctx context.Context, selector AccountSelector,
 		return AddressInfo{}, err
 	}
 
-	accountName, err := w.receivingAccountName(ctx, selector)
+	err = w.validateReceivingAccount(ctx, selector)
 	if err != nil {
 		return AddressInfo{}, err
-	}
-
-	if w.addrStore != nil {
-		return w.newKVDBAddress(ctx, selector, accountName, internal)
 	}
 
 	stored, err := w.oldestUnusedOrNewAddress(ctx, selector, internal)
@@ -1082,10 +1076,10 @@ func (w *Wallet) newAddress(ctx context.Context, selector AccountSelector,
 	return delivered[0], nil
 }
 
-// receivingAccountName resolves the selector to its account name and enforces
-// the receiving policy before any address is read, allocated, or watched.
-func (w *Wallet) receivingAccountName(ctx context.Context,
-	selector AccountSelector) (string, error) {
+// validateReceivingAccount resolves the selector and rejects accounts that
+// cannot track address use before the Store selects or allocates a child.
+func (w *Wallet) validateReceivingAccount(ctx context.Context,
+	selector AccountSelector) error {
 
 	query := db.GetAccountQuery{
 		WalletID:      w.id,
@@ -1103,24 +1097,24 @@ func (w *Wallet) receivingAccountName(ctx context.Context,
 			publicErr = ErrAccountNotFound
 		}
 
-		return "", publicAccountErr(err, publicErr)
+		return publicAccountErr(err, publicErr)
 	}
 
 	// A numbered selector may still resolve to the raw-import bucket.
 	if account.AccountName == waddrmgr.ImportedAddrAccountName {
-		return "", ErrImportedAccountNoAddrGen
+		return ErrImportedAccountNoAddrGen
 	}
 
 	if account.NoChainSync {
-		return "", fmt.Errorf("%w: account %q has chain "+
+		return fmt.Errorf("%w: account %q has chain "+
 			"synchronization disabled", ErrAccountOperationUnsupported,
 			account.AccountName)
 	}
 
-	return account.AccountName, nil
+	return nil
 }
 
-// oldestUnusedOrNewAddress returns the unused SQL child with the lowest index
+// oldestUnusedOrNewAddress returns the unused child with the lowest index
 // on the selected branch, or allocates exactly one when none exists. The Store
 // makes the check and the allocation atomic, so concurrent callers on an empty
 // branch return the same child without wallet-side locking.
@@ -1137,43 +1131,6 @@ func (w *Wallet) oldestUnusedOrNewAddress(ctx context.Context,
 	}
 
 	return *stored, nil
-}
-
-// newKVDBAddress allocates and notifies the next kvdb child. Kvdb has no batch
-// allocator or address-use tracking to reuse, so it always moves forward.
-func (w *Wallet) newKVDBAddress(ctx context.Context, selector AccountSelector,
-	accountName string, internal bool) (AddressInfo, error) {
-
-	// Require receiving admission during the allocation's existing account
-	// read, so excluded accounts consume no child.
-	storeAddr, err := w.store.NewDerivedAddress(
-		ctx, db.NewDerivedAddressParams{
-			WalletID:         w.id,
-			AccountName:      accountName,
-			Scope:            db.KeyScope(selector.keyScope),
-			Change:           internal,
-			RequireChainSync: true,
-		},
-	)
-	if err != nil {
-		return AddressInfo{}, bulkAddressErr(err)
-	}
-
-	info, err := addressInfoFromStoreAddress(storeAddr, w.cfg.ChainParams)
-	if err != nil {
-		return AddressInfo{}, err
-	}
-
-	// Register the newly derived address on the active subscription when
-	// synced; persisted addresses are covered by catch-up and tip watches.
-	//
-	//nolint:contextcheck // Only the Wallet lifetime may cancel registration.
-	err = w.sync.watchAddrs(w.lifetimeCtx, []address.Address{info.Addr})
-	if err != nil {
-		return AddressInfo{}, err
-	}
-
-	return info, nil
 }
 
 // GetAddressInfo returns a managed address's metadata and, unless skipped,

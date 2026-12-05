@@ -287,7 +287,7 @@ func (h *HarnessTest) UnlockWallet(w *wallet.Wallet) {
 	require.NoError(h, err, "failed to unlock wallet")
 }
 
-// NewWalletAddress derives a fresh receive address of the default funding
+// NewWalletAddress returns an unused receive address of the default funding
 // type from the wallet's default account, ensuring the account exists first.
 func (h *HarnessTest) NewWalletAddress(w *wallet.Wallet) address.Address {
 	h.Helper()
@@ -297,8 +297,8 @@ func (h *HarnessTest) NewWalletAddress(w *wallet.Wallet) address.Address {
 
 // NewWalletAddressOfType returns a receive address of the requested type from
 // the wallet's default account in that type's key scope, ensuring the account
-// exists first. SQL wallets return the oldest unused address, so repeated
-// calls before funding return the same address; kvdb wallets derive a new one.
+// exists first. Repeated calls reuse the oldest unused address until the
+// wallet records a payment to it.
 //
 // Callers that need funds under a particular key scope must use this instead
 // of NewWalletAddress, because the wallet resolves accounts per scope: coins

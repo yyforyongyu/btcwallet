@@ -1313,15 +1313,12 @@ func testAddressManagerRotateUsedAddress(h *bwtest.HarnessTest) {
 	require.Equal(h, withoutFingerprint(want[1]), withoutFingerprint(info))
 }
 
-// testAddressManagerOldestUnusedAddress makes sure that SQL gives the oldest
-// unused child from the database. A payment in a block makes the wallet
-// select the next unused child. The calls do not change the branch key counts.
+// testAddressManagerOldestUnusedAddress verifies that receiving selects the
+// lowest unused child before and after a confirmed payment, leaving the
+// branch cursor unchanged.
 func testAddressManagerOldestUnusedAddress(h *bwtest.HarnessTest) {
-	// The kvdb test is different because each kvdb call makes a new address.
-	//nolint:staticcheck // This guard excludes the deprecated backend.
-	if *dbBackend == string(wallet.DBBackendKVDB) {
-		h.Skip("oldest-unused receiving requires SQL")
-	}
+	//nolint:staticcheck // KVDB requires count-one fresh allocations.
+	kvdb := *dbBackend == string(wallet.DBBackendKVDB)
 
 	// Arrange: The test calculates the correct addresses from the account XPub.
 	// The batch makes three unused children in the database. The test opens the
@@ -1334,8 +1331,15 @@ func testAddressManagerOldestUnusedAddress(h *bwtest.HarnessTest) {
 	account := h.CreateTestAccount(w, scope, accountName)
 	want := createTestAddressInfos(h, account, false, 3)
 	selector := wallet.NewAccountSelectorByName(scope, accountName)
-	_, err := w.NewBulkAddresses(ctx, selector, false, uint32(len(want)))
-	require.NoError(h, err)
+	if kvdb {
+		for range want {
+			_, err := w.NewBulkAddresses(ctx, selector, false, 1)
+			require.NoError(h, err)
+		}
+	} else {
+		_, err := w.NewBulkAddresses(ctx, selector, false, uint32(len(want)))
+		require.NoError(h, err)
+	}
 	before, err := w.GetAccount(ctx, scope, accountName)
 	require.NoError(h, err)
 	w = h.ReloadWallet(w)
@@ -1346,7 +1350,7 @@ func testAddressManagerOldestUnusedAddress(h *bwtest.HarnessTest) {
 		info, err := w.NewAddress(ctx, selector, false)
 
 		// Assert: Each call must give the first child from the account XPub.
-		// SQL must not select a different child or make a new one.
+		// The allocator must select the existing child without advancing.
 		require.NoError(h, err)
 		require.Equal(h, want[0], info)
 	}
