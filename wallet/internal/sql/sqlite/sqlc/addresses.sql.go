@@ -593,6 +593,88 @@ func (q *Queries) ListAddressBalancesByAccount(ctx context.Context, arg ListAddr
 	return items, nil
 }
 
+const ListAddressScriptsByAccount = `-- name: ListAddressScriptsByAccount :many
+SELECT
+    a.id,
+    a.script_pub_key,
+    a.script_type_id,
+    s.encrypted_script IS NOT NULL AS has_script
+FROM derived_addresses AS da
+INNER JOIN addresses AS a ON da.address_id = a.id
+LEFT JOIN address_secrets AS s ON a.id = s.address_id
+WHERE
+    da.account_id = (
+        SELECT target.id
+        FROM accounts AS target
+        INNER JOIN key_scopes AS target_scope
+            ON target.scope_id = target_scope.id
+        WHERE
+            target.wallet_id = ?1
+            AND target_scope.wallet_id = ?1
+            AND target_scope.purpose = ?2
+            AND target_scope.coin_type = ?3
+            AND target.account_name = ?4
+    )
+    AND da.address_id > coalesce(
+        cast(?5 AS INTEGER), 0 -- noqa: RF02
+    )
+ORDER BY da.address_id
+LIMIT ?6
+`
+
+type ListAddressScriptsByAccountParams struct {
+	WalletID    int64
+	Purpose     int64
+	CoinType    int64
+	AccountName string
+	CursorID    sql.NullInt64
+	PageLimit   int64
+}
+
+type ListAddressScriptsByAccountRow struct {
+	ID           int64
+	ScriptPubKey []byte
+	ScriptTypeID int64
+	HasScript    bool
+}
+
+// Keep the account cursor scan and the script-kind discriminator for
+// address-only callers. Account metadata and usage are omitted.
+func (q *Queries) ListAddressScriptsByAccount(ctx context.Context, arg ListAddressScriptsByAccountParams) ([]ListAddressScriptsByAccountRow, error) {
+	rows, err := q.query(ctx, q.listAddressScriptsByAccountStmt, ListAddressScriptsByAccount,
+		arg.WalletID,
+		arg.Purpose,
+		arg.CoinType,
+		arg.AccountName,
+		arg.CursorID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAddressScriptsByAccountRow
+	for rows.Next() {
+		var i ListAddressScriptsByAccountRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ScriptPubKey,
+			&i.ScriptTypeID,
+			&i.HasScript,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ListAddressesByAccount = `-- name: ListAddressesByAccount :many
 SELECT
     a.id,
@@ -865,6 +947,68 @@ func (q *Queries) ListAddressesByScriptPubKeys(ctx context.Context, arg ListAddr
 			&i.IsUsed,
 			&i.AccountName,
 			&i.IsWatchOnly,
+			&i.HasScript,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ListRawImportedAddressScripts = `-- name: ListRawImportedAddressScripts :many
+SELECT
+    a.id,
+    a.script_pub_key,
+    a.script_type_id,
+    s.encrypted_script IS NOT NULL AS has_script
+FROM addresses AS a
+LEFT JOIN address_secrets AS s ON a.id = s.address_id
+WHERE
+    a.wallet_id = ?1
+    AND a.is_derived = FALSE
+    AND (
+        cast(?2 AS INTEGER) IS NULL -- noqa: RF02
+        OR a.id > cast(?2 AS INTEGER) -- noqa: RF02
+    )
+ORDER BY a.id
+LIMIT ?3
+`
+
+type ListRawImportedAddressScriptsParams struct {
+	WalletID  int64
+	CursorID  sql.NullInt64
+	PageLimit int64
+}
+
+type ListRawImportedAddressScriptsRow struct {
+	ID           int64
+	ScriptPubKey []byte
+	ScriptTypeID int64
+	HasScript    bool
+}
+
+// Project the cursor, script, and type for wallet-wide raw imports.
+// Retain script presence to distinguish key and script destinations.
+func (q *Queries) ListRawImportedAddressScripts(ctx context.Context, arg ListRawImportedAddressScriptsParams) ([]ListRawImportedAddressScriptsRow, error) {
+	rows, err := q.query(ctx, q.listRawImportedAddressScriptsStmt, ListRawImportedAddressScripts, arg.WalletID, arg.CursorID, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRawImportedAddressScriptsRow
+	for rows.Next() {
+		var i ListRawImportedAddressScriptsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ScriptPubKey,
+			&i.ScriptTypeID,
 			&i.HasScript,
 		); err != nil {
 			return nil, err

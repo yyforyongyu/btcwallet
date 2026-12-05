@@ -422,6 +422,9 @@ type Querier interface {
 	//   only for addresses with counted credits, not for every derived address
 	//   in the account.
 	ListAddressBalancesByAccount(ctx context.Context, arg ListAddressBalancesByAccountParams) ([]ListAddressBalancesByAccountRow, error)
+	// Keep the account cursor scan and the script-kind discriminator for
+	// address-only callers. Account metadata and usage are omitted.
+	ListAddressScriptsByAccount(ctx context.Context, arg ListAddressScriptsByAccountParams) ([]ListAddressScriptsByAccountRow, error)
 	// Returns all address types ordered by ID.
 	ListAddressTypes(ctx context.Context) ([]AddressType, error)
 	// Lists HD-derived addresses for an account identified by wallet_id, key scope
@@ -478,6 +481,9 @@ type Querier interface {
 	// Performance:
 	// - Uses the provided tx-id slice to bound the scan to the selected rows.
 	ListOwnedOutputsByTxIDs(ctx context.Context, arg ListOwnedOutputsByTxIDsParams) ([]ListOwnedOutputsByTxIDsRow, error)
+	// Project the cursor, script, and type for wallet-wide raw imports.
+	// Retain script presence to distinguish key and script destinations.
+	ListRawImportedAddressScripts(ctx context.Context, arg ListRawImportedAddressScriptsParams) ([]ListRawImportedAddressScriptsRow, error)
 	// Lists raw imported addresses in a wallet, ordered by address ID.
 	ListRawImportedAddresses(ctx context.Context, arg ListRawImportedAddressesParams) ([]ListRawImportedAddressesRow, error)
 	// Lists victim txids for a given replacement txid.
