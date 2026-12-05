@@ -64,6 +64,15 @@ func (s *Store) NewDerivedAddresses(ctx context.Context,
 func (s *Store) NewDerivedAddress(ctx context.Context,
 	params db.NewDerivedAddressParams) (*db.AddressInfo, error) {
 
+	return s.deriveAddress(ctx, params, false)
+}
+
+// deriveAddress resolves the account and selects or allocates its child in
+// one transaction, so competing requests cannot advance the same empty branch.
+func (s *Store) deriveAddress(ctx context.Context,
+	params db.NewDerivedAddressParams, reuseUnused bool) (*db.AddressInfo,
+	error) {
+
 	err := ctx.Err()
 	if err != nil {
 		return nil, err
@@ -79,8 +88,7 @@ func (s *Store) NewDerivedAddress(ctx context.Context,
 		waddrmgr.KeyScope(params.Scope),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("NewDerivedAddress: fetch scoped manager: "+
-			"%w", err)
+		return nil, fmt.Errorf("derive address: fetch scoped manager: %w", err)
 	}
 
 	var info *db.AddressInfo
@@ -92,24 +100,25 @@ func (s *Store) NewDerivedAddress(ctx context.Context,
 		}
 
 		info, err = derivedAddressInfo(
-			ns, manager, addrMgr.WatchOnly(), params,
+			ns, manager, addrMgr.WatchOnly(), params, reuseUnused,
 		)
 
 		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("NewDerivedAddress: %w", err)
+		return nil, fmt.Errorf("derive address: %w", err)
 	}
 
 	return info, nil
 }
 
-// derivedAddressInfo creates one derived address info using the legacy scoped
-// manager. Only list results need synthetic IDs for pagination.
+// derivedAddressInfo resolves a child on the requested account's branch.
+// It checks the optional reuse policy before advancing the stored cursor.
 func derivedAddressInfo(ns walletdb.ReadWriteBucket,
 	manager waddrmgr.AccountStore,
 	walletIsWatchOnly bool,
-	params db.NewDerivedAddressParams) (*db.AddressInfo, error) {
+	params db.NewDerivedAddressParams, reuseUnused bool) (*db.AddressInfo,
+	error) {
 
 	// Numeric selectors keep account identity independent of names; ordinary
 	// receiving callers continue to use the legacy name lookup.
@@ -138,7 +147,9 @@ func derivedAddressInfo(ns walletdb.ReadWriteBucket,
 		return nil, db.ErrAccountNotFound
 	}
 
-	managedAddr, err := nextAddress(ns, manager, account, params.Change)
+	managedAddr, err := nextAddress(
+		ns, manager, account, params.Change, reuseUnused,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -587,12 +598,52 @@ func (s *Store) IterAddresses(ctx context.Context,
 	}
 }
 
-// OldestUnusedOrNewAddress is unsupported because legacy kvdb wallets always
-// allocate the next child instead of reusing unused ones.
-func (s *Store) OldestUnusedOrNewAddress(context.Context,
-	db.NewDerivedAddressParams) (*db.AddressInfo, error) {
+// OldestUnusedOrNewAddress returns the first unused child by derivation index
+// or allocates one when the branch has no unused addresses.
+func (s *Store) OldestUnusedOrNewAddress(ctx context.Context,
+	params db.NewDerivedAddressParams) (*db.AddressInfo, error) {
 
-	return nil, db.ErrAccountOperationUnsupported
+	return s.deriveAddress(ctx, params, true)
+}
+
+// oldestUnusedAddress scans only the selected account. It inspects the
+// derivation and used marker within the iterator's lock, then hands the
+// chosen address back for metadata conversion after the lock is released.
+func oldestUnusedAddress(ns walletdb.ReadBucket,
+	manager waddrmgr.AccountStore, account uint32,
+	change bool) (waddrmgr.ManagedAddress, error) {
+
+	var (
+		oldest waddrmgr.ManagedAddress
+		index  uint32
+	)
+
+	err := manager.ForEachAccountAddress(
+		ns, account, func(addr waddrmgr.ManagedAddress) error {
+			if addr.Internal() != change || addr.Used(ns) {
+				return nil
+			}
+
+			// Raw imports have no derivation index on the branch.
+			pubKeyAddr, ok := addr.(waddrmgr.ManagedPubKeyAddress)
+			if !ok {
+				return nil
+			}
+
+			_, path, derived := pubKeyAddr.DerivationInfo()
+			if derived && (oldest == nil || path.Index < index) {
+				oldest = addr
+				index = path.Index
+			}
+
+			return nil
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("iterate account addresses: %w", err)
+	}
+
+	return oldest, nil
 }
 
 // addressSecretReader is the narrow slice of *waddrmgr.ScopedKeyManager that
@@ -805,10 +856,18 @@ var addressTypes = []db.AddressTypeInfo{
 	{Type: db.Anchor, Description: "P2A"},
 }
 
-// nextAddress allocates the next external or internal address for an account.
+// nextAddress resolves the requested branch before advancing its cursor.
+// Reuse leaves the cursor untouched when an existing child is available.
 func nextAddress(ns walletdb.ReadWriteBucket,
 	manager waddrmgr.AccountStore, account uint32,
-	change bool) (waddrmgr.ManagedAddress, error) {
+	change, reuseUnused bool) (waddrmgr.ManagedAddress, error) {
+
+	if reuseUnused {
+		oldest, err := oldestUnusedAddress(ns, manager, account, change)
+		if err != nil || oldest != nil {
+			return oldest, err
+		}
+	}
 
 	var (
 		addrs []waddrmgr.ManagedAddress
