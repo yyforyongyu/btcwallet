@@ -67,7 +67,20 @@ func (s *Store) IterAddresses(ctx context.Context,
 func listAddressesByAccount(ctx context.Context, q *sqlc.Queries,
 	query db.ListAddressesQuery) ([]db.AddressInfo, error) {
 
-	rows, err := q.ListAddressesByAccount(ctx, buildAddressPageParams(query))
+	params := buildAddressPageParams(query)
+	if query.ScriptsOnly {
+		// Keep the account cursor while skipping detailed metadata reads.
+		rows, err := q.ListAddressScriptsByAccount(
+			ctx, sqlc.ListAddressScriptsByAccountParams(params),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("list account address scripts: %w", err)
+		}
+
+		return db.AddressScriptRowsToInfo[int64](rows)
+	}
+
+	rows, err := q.ListAddressesByAccount(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("list addresses by account: %w", err)
 	}
@@ -91,13 +104,24 @@ func listAddressesByAccount(ctx context.Context, q *sqlc.Queries,
 func listRawImportedAddresses(ctx context.Context, q *sqlc.Queries,
 	query db.ListAddressesQuery) ([]db.AddressInfo, error) {
 
-	rows, err := q.ListRawImportedAddresses(
-		ctx, sqlc.ListRawImportedAddressesParams{
-			WalletID:  int64(query.WalletID),
-			PageLimit: int64(query.Page.Limit()) + 1,
-			CursorID:  addressCursor(query),
-		},
-	)
+	params := sqlc.ListRawImportedAddressesParams{
+		WalletID:  int64(query.WalletID),
+		PageLimit: int64(query.Page.Limit()) + 1,
+		CursorID:  addressCursor(query),
+	}
+	if query.ScriptsOnly {
+		// Keep the raw-import cursor and type discriminator.
+		rows, err := q.ListRawImportedAddressScripts(
+			ctx, sqlc.ListRawImportedAddressScriptsParams(params),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("list raw imported address scripts: %w", err)
+		}
+
+		return db.AddressScriptRowsToInfo[int64](rows)
+	}
+
+	rows, err := q.ListRawImportedAddresses(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("list raw imported addresses: %w", err)
 	}
