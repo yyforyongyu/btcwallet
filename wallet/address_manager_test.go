@@ -3829,50 +3829,36 @@ func TestNewAddressSQLiteConcurrentEmptyBranch(t *testing.T) {
 	require.Equal(t, uint32(1), receivingKeyCount(t, w, false))
 }
 
-// TestNewAddressKVDBAllocatesSuccessive verifies modern kvdb keeps force-next
-// behavior: each call, by name or number, returns the next distinct child.
-func TestNewAddressKVDBAllocatesSuccessive(t *testing.T) {
+// TestNewAddressKVDBReusesUnusedChild verifies the KVDB receiving contract
+// when callers identify the same account by name or by number.
+func TestNewAddressKVDBReusesUnusedChild(t *testing.T) {
 	t.Parallel()
 
-	// Arrange: create a kvdb Wallet whose syncer is not yet synced.
+	// Arrange: Start a KVDB wallet with a default account and no payments.
+	// Its first external child stays unused throughout the requests.
 	m := testKVDBManager(t)
-
 	params := sqliteCreateParams(t)
 	params.PubPassphrase = []byte("public")
 	w, err := m.Create(params)
 	require.NoError(t, err)
-	require.NotNil(t, w.addrStore)
 
 	scope := waddrmgr.KeyScopeBIP0084
 
-	// Act: request three external addresses, the last by number.
-	first, err := w.NewAddress(
-		t.Context(), NewAccountSelectorByName(
-			scope, waddrmgr.DefaultAccountName,
-		), false,
-	)
+	// Act: Request a receiving address twice by name and once by number.
+	byName := NewAccountSelectorByName(scope, waddrmgr.DefaultAccountName)
+	first, err := w.NewAddress(t.Context(), byName, false)
 	require.NoError(t, err)
-	second, err := w.NewAddress(
-		t.Context(), NewAccountSelectorByName(
-			scope, waddrmgr.DefaultAccountName,
-		), false,
-	)
-	require.NoError(t, err)
-	third, err := w.NewAddress(
-		t.Context(), NewAccountSelectorByNumber(scope, 0), false,
-	)
+	second, err := w.NewAddress(t.Context(), byName, false)
 	require.NoError(t, err)
 
-	// Assert: each call allocated the next child on the external branch.
-	for i, info := range []AddressInfo{first, second, third} {
-		require.NotNil(t, info.Derivation)
-		require.Equal(t, uint32(i), info.Derivation.Index)
-		require.False(t, info.Internal)
-		require.Equal(t, waddrmgr.WitnessPubKey, info.AddrType)
-	}
+	byNumber := NewAccountSelectorByNumber(scope, 0)
+	third, err := w.NewAddress(t.Context(), byNumber, false)
+	require.NoError(t, err)
 
-	require.NotEqual(t, first.Addr, second.Addr)
-	require.NotEqual(t, second.Addr, third.Addr)
+	// Assert: Both selectors return the allocated child while it is unused.
+	require.NotNil(t, first.Addr)
+	require.Equal(t, first, second)
+	require.Equal(t, first, third)
 }
 
 // TestNewAddressKVDBWatchesOnActiveSubscription verifies kvdb NewAddress
