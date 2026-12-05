@@ -626,6 +626,10 @@ var allTestCases = []*testCase{
 		TestFunc: testPsbtManagerDecorateOwnedInputs,
 	},
 	{
+		Name:     "psbtmanager decorate leased inputs",
+		TestFunc: testPsbtManagerDecorateLeasedInputs,
+	},
+	{
 		Name:     "psbtmanager decorate skip unknown",
 		TestFunc: testPsbtManagerDecorateSkipUnknown,
 	},
@@ -706,8 +710,8 @@ var allTestCases = []*testCase{
 		TestFunc: testPsbtManagerSignRejectNil,
 	},
 	{
-		Name:     "psbtmanager sign reject after signing",
-		TestFunc: testPsbtManagerSignRejectAfterSigning,
+		Name:     "psbtmanager sign skip foreign overlapping path",
+		TestFunc: testPsbtManagerSignSkipForeignOverlappingPath,
 	},
 	{
 		Name:     "psbtmanager sign reject missing leaf",
