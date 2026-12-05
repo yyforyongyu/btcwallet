@@ -301,6 +301,36 @@ WHERE
 ORDER BY da.address_id
 LIMIT sqlc.arg('page_limit');
 
+-- name: ListAddressScriptsByAccount :many
+-- Keep the account cursor scan and the script-kind discriminator for
+-- address-only callers. Account metadata and usage are omitted.
+SELECT
+    a.id,
+    a.script_pub_key,
+    a.script_type_id,
+    s.encrypted_script IS NOT NULL AS has_script
+FROM derived_addresses AS da
+INNER JOIN addresses AS a ON da.address_id = a.id
+LEFT JOIN address_secrets AS s ON a.id = s.address_id
+WHERE
+    da.account_id = (
+        SELECT target.id
+        FROM accounts AS target
+        INNER JOIN key_scopes AS target_scope
+            ON target.scope_id = target_scope.id
+        WHERE
+            target.wallet_id = sqlc.arg('wallet_id')
+            AND target_scope.wallet_id = sqlc.arg('wallet_id')
+            AND target_scope.purpose = sqlc.arg('purpose')
+            AND target_scope.coin_type = sqlc.arg('coin_type')
+            AND target.account_name = sqlc.arg('account_name')
+    )
+    AND da.address_id > coalesce(
+        cast(sqlc.narg('cursor_id') AS INTEGER), 0 -- noqa: RF02
+    )
+ORDER BY da.address_id
+LIMIT sqlc.arg('page_limit');
+
 -- name: ListAddressBalancesByAccount :many
 -- Sums the current credits of each address in one account.
 --
@@ -458,6 +488,26 @@ SELECT
     s.encrypted_script IS NOT NULL AS has_script
 FROM addresses AS a
 INNER JOIN wallets AS w ON a.wallet_id = w.id
+LEFT JOIN address_secrets AS s ON a.id = s.address_id
+WHERE
+    a.wallet_id = sqlc.arg('wallet_id')
+    AND a.is_derived = FALSE
+    AND (
+        cast(sqlc.narg('cursor_id') AS INTEGER) IS NULL -- noqa: RF02
+        OR a.id > cast(sqlc.narg('cursor_id') AS INTEGER) -- noqa: RF02
+    )
+ORDER BY a.id
+LIMIT sqlc.arg('page_limit');
+
+-- name: ListRawImportedAddressScripts :many
+-- Project the cursor, script, and type for wallet-wide raw imports.
+-- Retain script presence to distinguish key and script destinations.
+SELECT
+    a.id,
+    a.script_pub_key,
+    a.script_type_id,
+    s.encrypted_script IS NOT NULL AS has_script
+FROM addresses AS a
 LEFT JOIN address_secrets AS s ON a.id = s.address_id
 WHERE
     a.wallet_id = sqlc.arg('wallet_id')
