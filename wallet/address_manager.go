@@ -261,10 +261,10 @@ type AddressManager interface {
 		internal bool) (*AllocatedKey, error)
 
 	// NewBulkAddresses force-allocates 1..MaxBulkAddressCount fresh addresses
-	// for the selected account and branch (internal when true). SQL wallets
-	// register the complete committed batch before returning it. Errors return
-	// no batch but may leave durable allocation progress; callers must not
-	// assume retrying will reuse it. Kvdb and NoChainSync are unsupported.
+	// for the selected account and branch (internal when true). KVDB only
+	// supports a count of one. The wallet registers the committed batch
+	// before delivery. Errors return no batch but may leave durable allocation
+	// progress. NoChainSync accounts are unsupported.
 	NewBulkAddresses(ctx context.Context, selector AccountSelector,
 		internal bool, count uint32) ([]AddressInfo, error)
 
@@ -909,11 +909,12 @@ func (w *Wallet) newDerivedAddressParams(selector AccountSelector,
 
 // NewBulkAddresses force-allocates fresh addresses instead of reusing unused
 // children. Large unused gaps can hinder seed recovery. Count must be 1..100;
-// internal selects the change branch. SQL commits atomically, then registers
-// the entire batch on the active live subscription when synced (Neutrino keeps
-// its existing history behavior) or defers watch installation until the live
-// subscription opens at tip when catching up or rewinding. Kvdb and
-// NoChainSync accounts are unsupported. Every error returns a nil batch, even
+// internal selects the change branch. KVDB only supports a count of one.
+// The wallet atomically commits the batch. It registers the batch on the
+// active subscription when synced (Neutrino keeps its existing history
+// behavior) or defers watch installation until the live
+// subscription opens at tip when catching up or rewinding. NoChainSync
+// accounts are unsupported. Every error returns a nil batch, even
 // when allocation committed. Cancellation cannot abandon admitted
 // registration; ErrIndeterminateCommit never implies that children are
 // reusable. Terminal exhaustion inserts no batch addresses but consumes all
@@ -974,7 +975,7 @@ func (w *Wallet) handleNewBulkAddresses(r newBulkAddressesReq) {
 	r.respChan <- bulkAddressesResp{addresses: batch, err: err}
 }
 
-// allocateDerivedAddresses allocates count fresh SQL children and exposes
+// allocateDerivedAddresses allocates count fresh children and exposes
 // wallet-owned error identities.
 func (w *Wallet) allocateDerivedAddresses(ctx context.Context,
 	params db.NewDerivedAddressParams, count uint32) ([]db.AddressInfo,

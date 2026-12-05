@@ -967,7 +967,8 @@ func testAddressManagerRejectSQLBatch(h *bwtest.HarnessTest) {
 // testAddressManagerRejectKVDBBatch proves unsupported batches preserve the
 // legacy branch cursor while invalid counts take precedence over capability.
 func testAddressManagerRejectKVDBBatch(h *bwtest.HarnessTest) {
-	// Modern kvdb has no batch mutation; SQL success is covered separately.
+	// KVDB accepts one fresh address per request. SQL batches are covered
+	// separately.
 	//nolint:staticcheck // This guard intentionally selects legacy kvdb.
 	if *dbBackend != string(wallet.DBBackendKVDB) {
 		h.Skip("batch capability refusal requires kvdb")
@@ -990,8 +991,8 @@ func testAddressManagerRejectKVDBBatch(h *bwtest.HarnessTest) {
 			wantErr: wallet.ErrInvalidParam,
 		},
 		{
-			name:    "valid count",
-			count:   1,
+			name:    "multiple addresses",
+			count:   2,
 			wantErr: wallet.ErrAccountOperationUnsupported,
 		},
 	}
@@ -1033,8 +1034,8 @@ func testAddressManagerRejectKVDBBatch(h *bwtest.HarnessTest) {
 			require.NoError(h, err)
 			require.Empty(h, listed)
 
-			// Act: use the public batch API even though this backend cannot
-			// satisfy its atomic mutation and delivery contract.
+			// Act: Request an invalid count or more than the one address KVDB
+			// can allocate in a single batch.
 			batch, err := w.NewBulkAddresses(
 				ctx, wallet.NewAccountSelectorByName(scope, accountName),
 				false, tc.count,
@@ -1382,10 +1383,10 @@ func testAddressManagerOldestUnusedAddress(h *bwtest.HarnessTest) {
 	require.Equal(h, before.InternalKeyCount, after.InternalKeyCount)
 }
 
-// testAddressManagerForceNextAddress makes sure that kvdb makes a new child
-// for each call. The wallet must keep the key count when it opens again.
+// testAddressManagerForceNextAddress verifies that each one-address KVDB
+// batch allocates a fresh child and advances the durable cursor.
 func testAddressManagerForceNextAddress(h *bwtest.HarnessTest) {
-	// The SQL test is different because SQL can give the same unused child.
+	// Dedicated batch cases cover fresh allocation for SQL backends.
 	if *dbBackend == string(wallet.DBBackendSQLite) ||
 		*dbBackend == string(wallet.DBBackendPostgres) {
 
@@ -1404,15 +1405,15 @@ func testAddressManagerForceNextAddress(h *bwtest.HarnessTest) {
 	selector := wallet.NewAccountSelectorByName(scope, accountName)
 
 	for _, expected := range want[:2] {
-		// Act: The test uses NewAddress before a payment. All previous
-		// children stay unused.
-		info, err := w.NewAddress(ctx, selector, false)
+		// Act: Request a fresh address while every earlier child is
+		// still unused.
+		batch, err := w.NewBulkAddresses(ctx, selector, false, 1)
 
 		// Assert: Each call gives the next correct child. The dedicated
 		// fingerprint case separately checks the account's root metadata.
 		require.NoError(h, err)
 		require.Equal(
-			h, withoutFingerprint(expected), withoutFingerprint(info),
+			h, withoutFingerprint(expected), withoutFingerprint(batch[0]),
 		)
 	}
 
@@ -1423,15 +1424,15 @@ func testAddressManagerForceNextAddress(h *bwtest.HarnessTest) {
 	require.Equal(h, uint32(2), before.ExternalKeyCount)
 	require.Zero(h, before.InternalKeyCount)
 
-	// Act: The test opens the wallet again and uses NewAddress. The call
-	// must use the key count from the database.
+	// Act: Reload the wallet and request a fresh child from the cursor
+	// stored on disk.
 	w = h.ReloadWallet(w)
-	info, err := w.NewAddress(ctx, selector, false)
+	batch, err := w.NewBulkAddresses(ctx, selector, false, 1)
 
 	// Assert: The call must give the third child. The external key count
 	// must include all three calls. The internal key count must stay zero.
 	require.NoError(h, err)
-	require.Equal(h, withoutFingerprint(want[2]), withoutFingerprint(info))
+	require.Equal(h, withoutFingerprint(want[2]), withoutFingerprint(batch[0]))
 
 	after, err := w.GetAccount(ctx, scope, accountName)
 	require.NoError(h, err)
