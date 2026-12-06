@@ -46,17 +46,6 @@ var (
 	)
 )
 
-const (
-	// UtxoClaimNone means no pending or published input claims the output.
-	UtxoClaimNone = 0
-
-	// UtxoClaimUnconfirmed means only unconfirmed live input(s) claim it.
-	UtxoClaimUnconfirmed = 1
-
-	// UtxoClaimConfirmed means a confirmed tx claims the output.
-	UtxoClaimConfirmed = 2
-)
-
 // DecodeSyncedHeight converts a nullable SQL synced_height column to an int32
 // tip height, mapping SQL NULL and heights above math.MaxInt32 to -1 to match
 // Wallet.SyncedTo(). The wallet_blocks foreign key guarantees height >= 0.
