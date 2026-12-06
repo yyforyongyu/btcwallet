@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"runtime/pprof"
 	"strings"
 	"testing"
@@ -49,6 +48,15 @@ func TestPrepareStartToSyncedFixture(t *testing.T) {
 	require.FileExists(t, fixture)
 	require.DirExists(t, target)
 }
+
+// startToSyncedPollInterval separates the timed readiness polls. Each poll
+// costs an RPC with a new connection and, for maintained backends, a Store
+// read. The poller sleeps rather than calling runtime.Gosched: a yielding loop
+// stays runnable, so on one processor it polls whenever the scan waits on the
+// network and competes with the work it measures. A sleeping poller is parked,
+// so the scheduler serves the scan's replies first, at the cost of detecting
+// readiness up to this much later.
+const startToSyncedPollInterval = time.Millisecond
 
 // BenchmarkStartToSynced compares native startup using the shared lnd-inspired
 // inventory. Each sample restores metadata at the base and discovers history
@@ -99,9 +107,14 @@ func benchmarkStartToSynced(b *testing.B, method SyncMethod) {
 					b.ResetTimer()
 					b.StopTimer()
 
+					var polls int
 					for range b.N {
-						runLegacyStartToSynced(b, fixture, node, tip)
+						polls += runLegacyStartToSynced(
+							b, fixture, node, tip,
+						)
 					}
+
+					reportStartToSyncedPolls(b, polls)
 				})
 			}
 
@@ -116,18 +129,32 @@ func benchmarkStartToSynced(b *testing.B, method SyncMethod) {
 				b.ResetTimer()
 				b.StopTimer()
 
+				var polls int
 				for range b.N {
-					runMaintainedStartToSynced(b, fixture, node, tip, method)
+					polls += runMaintainedStartToSynced(
+						b, fixture, node, tip, method,
+					)
 				}
+
+				reportStartToSyncedPolls(b, polls)
 			})
 		})
 	}
 }
 
+// reportStartToSyncedPolls reports the average readiness polls per sample.
+// ReportMetric keeps one value per unit, so samples report through their sum.
+func reportStartToSyncedPolls(b *testing.B, polls int) {
+	b.Helper()
+
+	b.ReportMetric(float64(polls)/float64(b.N), "polls/op")
+}
+
 // runLegacyStartToSynced includes durable Wallet loading, matching the work
-// performed inside Manager.Start. Defers drain this sample before the next.
+// performed inside Manager.Start, and returns its readiness poll count.
+// Defers drain this sample before the next.
 func runLegacyStartToSynced(b *testing.B, fixture string,
-	node *testcontainers.DockerContainer, tip waddrmgr.BlockStamp) {
+	node *testcontainers.DockerContainer, tip waddrmgr.BlockStamp) int {
 
 	b.Helper()
 	// Go reports leaf logs; retain the actual endpoint with each sample.
@@ -168,9 +195,13 @@ func runLegacyStartToSynced(b *testing.B, fixture string,
 	w.StartDeprecated()
 	w.SynchronizeRPC(source)
 
-	// Match Info's live-tip RPC so netpoll can run on one processor. A
-	// memory-only runnable observer delays the scanner's network replies.
+	// Match SyncInfo's live-tip RPC and poll interval so every lifecycle pays
+	// the same observer cost. See startToSyncedPollInterval for why the
+	// poller sleeps instead of yielding.
+	var polls int
 	for {
+		polls++
+
 		hash, height, err := source.GetBestBlock()
 		require.NoError(b, err)
 
@@ -183,7 +214,7 @@ func runLegacyStartToSynced(b *testing.B, fixture string,
 		}
 
 		require.NoError(b, ctx.Err())
-		runtime.Gosched()
+		time.Sleep(startToSyncedPollInterval)
 	}
 
 	b.StopTimer()
@@ -206,13 +237,16 @@ func runLegacyStartToSynced(b *testing.B, fixture string,
 	// Keep both census fields inside Go’s benchmark log limit.
 	b.Logf("startup outputs: %d, startup output set: %s",
 		len(utxos), strings.Join(outputs, ","))
+
+	return polls
 }
 
-// runMaintainedStartToSynced times Start through exact public Info readiness;
-// physical storage opening and all teardown remain outside the sample.
+// runMaintainedStartToSynced times Start through exact public Info readiness
+// and returns its readiness poll count; physical storage opening and all
+// teardown remain outside the sample.
 func runMaintainedStartToSynced(b *testing.B, fixture string,
 	node *testcontainers.DockerContainer, tip waddrmgr.BlockStamp,
-	method SyncMethod) {
+	method SyncMethod) int {
 
 	b.Helper()
 	// Go reports leaf logs; retain the actual endpoint with each sample.
@@ -243,7 +277,10 @@ func runMaintainedStartToSynced(b *testing.B, fixture string,
 	wallets, err := manager.Start(ctx)
 	require.NoError(b, err)
 
+	var polls int
 	for {
+		polls++
+
 		info, err := wallets[0].SyncInfo(ctx)
 		require.NoError(b, err)
 
@@ -254,7 +291,7 @@ func runMaintainedStartToSynced(b *testing.B, fixture string,
 		}
 
 		require.NoError(b, ctx.Err())
-		runtime.Gosched()
+		time.Sleep(startToSyncedPollInterval)
 	}
 
 	b.StopTimer()
@@ -277,6 +314,8 @@ func runMaintainedStartToSynced(b *testing.B, fixture string,
 	// Keep both census fields inside Go’s benchmark log limit.
 	b.Logf("startup outputs: %d, startup output set: %s",
 		len(utxos), strings.Join(outputs, ","))
+
+	return polls
 }
 
 const (
