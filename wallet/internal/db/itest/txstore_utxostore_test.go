@@ -4174,6 +4174,19 @@ func TestApplyTxBatchChildBeforeParent(t *testing.T) {
 	require.True(t, walletUtxoSpent(t, store, walletID, wire.OutPoint{
 		Hash: parentTx.TxHash(), Index: 0,
 	}))
+
+	// Verify the point read reflects both changes in the committed batch.
+	childOutput, err := store.GetUtxo(t.Context(), db.GetUtxoQuery{
+		WalletID: walletID,
+		OutPoint: wire.OutPoint{Hash: childTx.TxHash()},
+	})
+	require.NoError(t, err)
+	require.Equal(t, btcutil.Amount(childTx.TxOut[0].Value), childOutput.Amount)
+	_, err = store.GetUtxo(t.Context(), db.GetUtxoQuery{
+		WalletID: walletID,
+		OutPoint: wire.OutPoint{Hash: parentTx.TxHash()},
+	})
+	require.ErrorIs(t, err, db.ErrUtxoNotFound)
 }
 
 // TestApplyTxBatchResolvesCreditCandidates verifies ApplyTxBatch resolves
