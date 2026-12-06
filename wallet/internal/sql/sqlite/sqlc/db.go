@@ -165,12 +165,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getTxInputValidityStmt, err = db.PrepareContext(ctx, GetTxInputValidity); err != nil {
 		return nil, fmt.Errorf("error preparing query GetTxInputValidity: %w", err)
 	}
-	if q.getUtxoByOutpointStmt, err = db.PrepareContext(ctx, GetUtxoByOutpoint); err != nil {
-		return nil, fmt.Errorf("error preparing query GetUtxoByOutpoint: %w", err)
-	}
-	if q.getUtxoFastByOutpointStmt, err = db.PrepareContext(ctx, GetUtxoFastByOutpoint); err != nil {
-		return nil, fmt.Errorf("error preparing query GetUtxoFastByOutpoint: %w", err)
-	}
 	if q.getUtxoIDByOutpointStmt, err = db.PrepareContext(ctx, GetUtxoIDByOutpoint); err != nil {
 		return nil, fmt.Errorf("error preparing query GetUtxoIDByOutpoint: %w", err)
 	}
@@ -296,9 +290,6 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.listUnminedTransactionsStmt, err = db.PrepareContext(ctx, ListUnminedTransactions); err != nil {
 		return nil, fmt.Errorf("error preparing query ListUnminedTransactions: %w", err)
-	}
-	if q.listUtxosStmt, err = db.PrepareContext(ctx, ListUtxos); err != nil {
-		return nil, fmt.Errorf("error preparing query ListUtxos: %w", err)
 	}
 	if q.listWalletsStmt, err = db.PrepareContext(ctx, ListWallets); err != nil {
 		return nil, fmt.Errorf("error preparing query ListWallets: %w", err)
@@ -576,16 +567,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getTxInputValidityStmt: %w", cerr)
 		}
 	}
-	if q.getUtxoByOutpointStmt != nil {
-		if cerr := q.getUtxoByOutpointStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getUtxoByOutpointStmt: %w", cerr)
-		}
-	}
-	if q.getUtxoFastByOutpointStmt != nil {
-		if cerr := q.getUtxoFastByOutpointStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing getUtxoFastByOutpointStmt: %w", cerr)
-		}
-	}
 	if q.getUtxoIDByOutpointStmt != nil {
 		if cerr := q.getUtxoIDByOutpointStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getUtxoIDByOutpointStmt: %w", cerr)
@@ -796,11 +777,6 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listUnminedTransactionsStmt: %w", cerr)
 		}
 	}
-	if q.listUtxosStmt != nil {
-		if cerr := q.listUtxosStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing listUtxosStmt: %w", cerr)
-		}
-	}
 	if q.listWalletsStmt != nil {
 		if cerr := q.listWalletsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listWalletsStmt: %w", cerr)
@@ -947,8 +923,6 @@ type Queries struct {
 	getTransactionByHashStmt                      *sql.Stmt
 	getTransactionMetaByHashStmt                  *sql.Stmt
 	getTxInputValidityStmt                        *sql.Stmt
-	getUtxoByOutpointStmt                         *sql.Stmt
-	getUtxoFastByOutpointStmt                     *sql.Stmt
 	getUtxoIDByOutpointStmt                       *sql.Stmt
 	getWalletBlockByHeightStmt                    *sql.Stmt
 	getWalletBlocksInRangeStmt                    *sql.Stmt
@@ -991,7 +965,6 @@ type Queries struct {
 	listTransactionsByHeightRangeStmt             *sql.Stmt
 	listTransactionsWithoutBlockStmt              *sql.Stmt
 	listUnminedTransactionsStmt                   *sql.Stmt
-	listUtxosStmt                                 *sql.Stmt
 	listWalletsStmt                               *sql.Stmt
 	loadUtxoCacheRowsStmt                         *sql.Stmt
 	loadWatchSetStmt                              *sql.Stmt
@@ -1057,8 +1030,6 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getTransactionByHashStmt:                      q.getTransactionByHashStmt,
 		getTransactionMetaByHashStmt:                  q.getTransactionMetaByHashStmt,
 		getTxInputValidityStmt:                        q.getTxInputValidityStmt,
-		getUtxoByOutpointStmt:                         q.getUtxoByOutpointStmt,
-		getUtxoFastByOutpointStmt:                     q.getUtxoFastByOutpointStmt,
 		getUtxoIDByOutpointStmt:                       q.getUtxoIDByOutpointStmt,
 		getWalletBlockByHeightStmt:                    q.getWalletBlockByHeightStmt,
 		getWalletBlocksInRangeStmt:                    q.getWalletBlocksInRangeStmt,
@@ -1101,7 +1072,6 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listTransactionsByHeightRangeStmt:             q.listTransactionsByHeightRangeStmt,
 		listTransactionsWithoutBlockStmt:              q.listTransactionsWithoutBlockStmt,
 		listUnminedTransactionsStmt:                   q.listUnminedTransactionsStmt,
-		listUtxosStmt:                                 q.listUtxosStmt,
 		listWalletsStmt:                               q.listWalletsStmt,
 		loadUtxoCacheRowsStmt:                         q.loadUtxoCacheRowsStmt,
 		loadWatchSetStmt:                              q.loadWatchSetStmt,
