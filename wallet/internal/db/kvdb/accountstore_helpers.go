@@ -180,16 +180,41 @@ func attachAccountBalances(accounts []db.AccountInfo,
 func checkAccountIdentity(ns walletdb.ReadBucket, mgr waddrmgr.AddrStore,
 	candidate db.AccountInfo) error {
 
-	var (
-		accounts []db.AccountInfo
-		numbers  []uint32
-	)
+	var accounts []db.AccountInfo
 
 	for _, scopedMgr := range mgr.ActiveScopedKeyManagers() {
-		err := collectScopedAccounts(
-			ns, scopedMgr, db.ListAccountsQuery{}, mgr.WatchOnly(),
-			&accounts, &numbers,
-		)
+		err := scopedMgr.ForEachAccount(ns, func(account uint32) error {
+			if account == waddrmgr.ImportedAddrAccount {
+				return nil
+			}
+
+			props, err := scopedMgr.AccountProperties(ns, account)
+			if err != nil {
+				return translateAccountErr(err, db.ErrAccountNotFound)
+			}
+
+			var info db.AccountInfo
+
+			info.AddrSchema, err = effectiveAddrSchema(
+				scopedMgr.AddrSchema(), props.AddrSchema,
+			)
+			if err != nil {
+				return err
+			}
+
+			// Keep the physical slot and omit unrelated list metadata.
+			info.AccountID = &account
+			info.AccountName = props.AccountName
+			info.KeyScope = db.KeyScope(scopedMgr.Scope())
+
+			if props.AccountPubKey != nil {
+				info.PublicKey = []byte(props.AccountPubKey.String())
+			}
+
+			accounts = append(accounts, info)
+
+			return nil
+		})
 		if err != nil {
 			return fmt.Errorf("list account identities: %w", err)
 		}
@@ -208,9 +233,9 @@ func checkAccountIdentity(ns walletdb.ReadBucket, mgr waddrmgr.AddrStore,
 	// The exact kvdb slot must be free even if its older row is numberless;
 	// otherwise the native writer would replace that account's key.
 	if candidate.AccountNumber != nil {
-		for i, account := range accounts {
+		for _, account := range accounts {
 			if account.KeyScope == candidate.KeyScope &&
-				numbers[i] == *candidate.AccountNumber {
+				*account.AccountID == *candidate.AccountNumber {
 
 				return db.ErrAccountNumberConflict
 			}
