@@ -3,13 +3,16 @@ package pg
 import (
 	"context"
 	"io"
+	"iter"
 	"math"
 	"testing"
 	"time"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/btcsuite/btcwallet/wallet/internal/db"
 	dberr "github.com/btcsuite/btcwallet/wallet/internal/db/err"
+	dbruntime "github.com/btcsuite/btcwallet/wallet/internal/db/runtime"
 	"github.com/btcsuite/btcwallet/wallet/internal/sql/pg/sqlc"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -274,4 +277,84 @@ func TestListSyncedBlocksRejectsHugeRange(t *testing.T) {
 		EndHeight:   math.MaxInt32 + 1,
 	})
 	require.ErrorIs(t, err, db.ErrCastingOverflow)
+}
+
+// TestUtxoCacheNativeCommitOutcomes distinguishes a server rollback reply from
+// loss of the native COMMIT reply.
+func TestUtxoCacheNativeCommitOutcomes(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		outcome error
+		readErr error
+	}{
+		{
+			name:    "server rollback",
+			outcome: pgx.ErrTxCommitRollback,
+		},
+		{
+			name:    "lost reply",
+			outcome: io.ErrUnexpectedEOF,
+			readErr: dbruntime.ErrAmbiguousTxCommit,
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Arrange: Seed one cached output. The native mock
+			// supplies a single real pgx commit outcome for the
+			// transaction that would remove that output.
+			store, pool, tx, _ := newMockWalletSecretsStore(t)
+			query := db.GetUtxoQuery{
+				WalletID: 1,
+				OutPoint: wire.OutPoint{Hash: chainhash.Hash{1}},
+			}
+			require.NoError(t, store.cache.Load(t.Context(),
+				func(context.Context,
+					db.ListWalletsQuery) iter.Seq2[db.WalletInfo, error] {
+
+					return func(yield func(db.WalletInfo, error) bool) {
+						yield(db.WalletInfo{ID: query.WalletID}, nil)
+					}
+				},
+				func(context.Context, uint32) (db.UtxoUpdate, error) {
+					row := db.UtxoCacheRow{
+						Info: db.UtxoInfo{OutPoint: query.OutPoint},
+					}
+					rows := []db.UtxoCacheRow{row}
+
+					return db.UtxoUpdate{Rows: rows}, nil
+				},
+			))
+			pool.On("Begin", mock.Anything).Return(tx, nil).Once()
+			pool.On("Close").Return().Once()
+			tx.On("Commit", mock.Anything).Return(test.outcome).Once()
+			tx.On("Rollback", mock.Anything).Return(pgx.ErrTxClosed).Once()
+
+			// Act: Stage a replacement without the credit, attempt
+			// native commit, then use the public read to observe it.
+			err := store.execUtxoWrite(t.Context(), &query.WalletID,
+				func(*sqlc.Queries) (db.UtxoUpdate, error) {
+					rows := []db.UtxoCacheRow{}
+					return db.UtxoUpdate{Rows: rows}, nil
+				},
+			)
+			output, readErr := store.GetUtxo(t.Context(), query)
+
+			// Assert: A rejected commit keeps the original output.
+			// With a lost reply, no cached result can be trusted.
+			if test.readErr != nil {
+				require.ErrorIs(t, err, test.readErr)
+				require.ErrorIs(t, readErr, test.readErr)
+
+				return
+			}
+
+			require.ErrorIs(t, err, test.outcome)
+			require.NoError(t, readErr)
+			require.Equal(t, query.OutPoint, output.OutPoint)
+		})
+	}
 }
