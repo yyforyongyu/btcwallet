@@ -371,6 +371,12 @@ payments.
 - Every run matched the target hash and the complete final outpoint and
   value census for its case. Startup timing excludes fixture restore and
   cleanup. Saved chain and wallet baselines passed the inventory check.
+- These results were measured while the runners polled readiness in a
+  tight loop that yielded between polls. The runners now sleep 1 ms between
+  polls and report `polls/op`, the average readiness polls per startup. A
+  yielding poller competes with the sync it times on one processor, mostly
+  for PostgreSQL, so later runs are not comparable with these tables: a
+  lower `s/op` there partly reflects the cheaper observer, not wallet code.
 - For each control (coinbase-only or populated 0%-hit), all three wallet
   sizes mine identical blocks and reach the same target hash. The runner
   prepares and restores each case's target in a separate directory keyed
