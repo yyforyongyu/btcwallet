@@ -13,10 +13,18 @@ import (
 func (s *Store) RenameAccount(ctx context.Context,
 	params db.RenameAccountParams) error {
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
 		renameOps := accountRenameOps{q: qtx}
-		return db.RenameAccountWithOps(ctx, params, renameOps)
-	})
+
+		err := db.RenameAccountWithOps(ctx, params, renameOps)
+		if err != nil {
+			return db.UtxoUpdate{}, err
+		}
+
+		return s.loadUtxoView(ctx, qtx, params.WalletID)
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // accountRenameOps implements db.RenameAccountOps for SQLite.
