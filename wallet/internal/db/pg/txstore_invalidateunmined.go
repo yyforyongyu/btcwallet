@@ -16,18 +16,25 @@ import (
 func (s *Store) InvalidateUnminedTx(ctx context.Context,
 	params db.InvalidateUnminedTxParams) error {
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
 		// Lock before descendant discovery so concurrent children join
 		// this invalidation instead of escaping the branch snapshot.
 		err := lockTxGraph(ctx, qtx, int64(params.WalletID))
 		if err != nil {
-			return err
+			return db.UtxoUpdate{}, err
 		}
 
-		return db.InvalidateUnminedTxWithOps(
+		err = db.InvalidateUnminedTxWithOps(
 			ctx, params, invalidateUnminedTxOps{qtx: qtx},
 		)
-	})
+		if err != nil {
+			return db.UtxoUpdate{}, err
+		}
+
+		return s.loadUtxoView(ctx, qtx, params.WalletID)
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // invalidateUnminedTxOps adapts postgres sqlc queries to the shared

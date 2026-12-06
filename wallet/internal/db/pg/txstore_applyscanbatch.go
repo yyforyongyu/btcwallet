@@ -40,12 +40,12 @@ func (s *Store) ApplyScanBatch(ctx context.Context,
 		return err
 	}
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
 		// Take the graph lock before scan or tip locks. Recovery and live
 		// writes must take these locks in the same order.
 		err := lockTxGraph(ctx, qtx, int64(params.WalletID))
 		if err != nil {
-			return err
+			return db.UtxoUpdate{}, err
 		}
 
 		ops := scanHorizonOps{qtx: qtx, walletID: params.WalletID}
@@ -54,7 +54,7 @@ func (s *Store) ApplyScanBatch(ctx context.Context,
 				ctx, ops, s.deriveAddress, params.Horizons[i],
 			)
 			if err != nil {
-				return fmt.Errorf("horizon %d: %w", i, err)
+				return db.UtxoUpdate{}, fmt.Errorf("horizon %d: %w", i, err)
 			}
 		}
 
@@ -63,9 +63,9 @@ func (s *Store) ApplyScanBatch(ctx context.Context,
 		// created. CreateTxWithOps needs the confirming block row during
 		// PrepareBlock, so creating transactions first would fail with
 		// ErrBlockNotFound.
-		err = applyBatchSyncedBlocks(ctx, qtx, params)
+		tip, err := applyBatchSyncedBlocks(ctx, qtx, params)
 		if err != nil {
-			return err
+			return db.UtxoUpdate{}, err
 		}
 
 		// Make in-batch parents available to each child's input validation,
@@ -76,26 +76,38 @@ func (s *Store) ApplyScanBatch(ctx context.Context,
 		for i := range txs {
 			err = applyBatchTransaction(ctx, qtx, txs[i])
 			if err != nil {
-				return fmt.Errorf("create tx %d: %w", i, err)
+				return db.UtxoUpdate{}, fmt.Errorf("create tx %d: %w", i, err)
 			}
 		}
 
-		return nil
-	})
+		// The existing tip write supplies all cache changes for a
+		// batch without transactions.
+		if len(txs) != 0 {
+			return s.loadUtxoView(ctx, qtx, params.WalletID)
+		}
+
+		return db.UtxoUpdate{Tip: tip}, nil
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // applyBatchSyncedBlocks connects the scan batch's discovered synced blocks,
-// advancing the wallet sync tip to the final block. Targeted rescans report no
-// blocks and leave the sync tip untouched.
+// returning the final height for the cache update. Targeted rescans report no
+// blocks and leave the tip untouched.
 func applyBatchSyncedBlocks(ctx context.Context, qtx *sqlc.Queries,
-	params db.ScanBatchParams) error {
+	params db.ScanBatchParams) (sql.NullInt64, error) {
+
+	var tip sql.NullInt64
 
 	for i := range params.SyncedBlocks {
 		block := &params.SyncedBlocks[i]
 
 		err := ensureBlockExists(ctx, qtx, params.WalletID, block)
 		if err != nil {
-			return fmt.Errorf("ensure synced block %d: %w", i, err)
+			return sql.NullInt64{}, fmt.Errorf(
+				"ensure synced block %d: %w", i, err,
+			)
 		}
 
 		syncParams, err := buildUpdateSyncParams(db.UpdateWalletParams{
@@ -103,21 +115,30 @@ func applyBatchSyncedBlocks(ctx context.Context, qtx *sqlc.Queries,
 			SyncedTo: block,
 		})
 		if err != nil {
-			return err
+			return sql.NullInt64{}, err
 		}
 
 		rowsAffected, err := qtx.UpdateWalletSyncState(ctx, syncParams)
 		if err != nil {
-			return fmt.Errorf("update wallet sync state: %w", err)
+			return sql.NullInt64{}, fmt.Errorf(
+				"update wallet sync state: %w", err,
+			)
 		}
 
 		if rowsAffected == 0 {
-			return fmt.Errorf("wallet sync state for wallet %d: %w",
-				params.WalletID, db.ErrWalletNotFound)
+			return sql.NullInt64{}, fmt.Errorf(
+				"wallet sync state for wallet %d: %w",
+				params.WalletID, db.ErrWalletNotFound,
+			)
+		}
+
+		tip = sql.NullInt64{
+			Int64: int64(block.Height),
+			Valid: true,
 		}
 	}
 
-	return nil
+	return tip, nil
 }
 
 // scanHorizonOps adapts the PostgreSQL sqlc queries to the shared horizon

@@ -15,19 +15,26 @@ import (
 func (s *Store) DeleteUnminedTx(ctx context.Context,
 	params db.DeleteUnminedTxParams) error {
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
 		// Lock before reading descendants so a concurrent child cannot
 		// escape removal from the branch.
 		err := lockTxGraph(ctx, qtx, int64(params.WalletID))
 		if err != nil {
-			return err
+			return db.UtxoUpdate{}, err
 		}
 
-		return db.DeleteUnminedTxWithOps(ctx, params, deleteUnminedTxOps{
+		err = db.DeleteUnminedTxWithOps(ctx, params, deleteUnminedTxOps{
 			invalidateUnminedTxOps: invalidateUnminedTxOps{qtx: qtx},
 			rows:                   deleteTxOps{qtx: qtx},
 		})
-	})
+		if err != nil {
+			return db.UtxoUpdate{}, err
+		}
+
+		return s.loadUtxoView(ctx, qtx, params.WalletID)
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // deleteUnminedTxOps adapts postgres sqlc queries to the shared

@@ -21,16 +21,23 @@ import (
 func (s *Store) DeleteTx(ctx context.Context,
 	params db.DeleteTxParams) error {
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
 		// Lock before the leaf check so a concurrent child cannot commit
 		// between that check and removal of its parent.
 		err := lockTxGraph(ctx, qtx, int64(params.WalletID))
 		if err != nil {
-			return err
+			return db.UtxoUpdate{}, err
 		}
 
-		return db.DeleteTxWithOps(ctx, params, deleteTxOps{qtx: qtx})
-	})
+		err = db.DeleteTxWithOps(ctx, params, deleteTxOps{qtx: qtx})
+		if err != nil {
+			return db.UtxoUpdate{}, err
+		}
+
+		return s.loadUtxoView(ctx, qtx, params.WalletID)
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // deleteTxOps adapts postgres sqlc queries to the shared DeleteTx flow.

@@ -28,20 +28,27 @@ func (s *Store) CreateTx(ctx context.Context,
 		return err
 	}
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
 		// Lock before graph reads so a concurrent write cannot add a child
 		// after conflict handling reads the descendants.
 		err := lockTxGraph(ctx, qtx, int64(params.WalletID))
 		if err != nil {
-			return err
+			return db.UtxoUpdate{}, err
 		}
 
-		return db.CreateTxWithOps(ctx, req, &createTxOps{
+		err = db.CreateTxWithOps(ctx, req, &createTxOps{
 			invalidateUnminedTxOps: invalidateUnminedTxOps{
 				qtx: qtx,
 			},
 		})
-	})
+		if err != nil {
+			return db.UtxoUpdate{}, err
+		}
+
+		return s.loadUtxoView(ctx, qtx, params.WalletID)
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // createTxOps adapts postgres sqlc queries to the shared CreateTx flow.
