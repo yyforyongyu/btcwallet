@@ -26,15 +26,30 @@ func (s *Store) CreateWallet(ctx context.Context,
 
 	var info *db.WalletInfo
 
-	err = s.execWrite(ctx, func(qtx *sqlc.Queries) error {
-		var errCreate error
+	err = s.execUtxoWrite(ctx, nil,
+		func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
+			var err error
 
-		info, errCreate = db.CreateWalletWithOps(
-			ctx, params, createWalletOps{q: qtx},
-		)
+			info, err = db.CreateWalletWithOps(
+				ctx, params, createWalletOps{q: qtx},
+			)
+			if err != nil {
+				return db.UtxoUpdate{}, err
+			}
 
-		return errCreate
-	})
+			// A new wallet has no outputs. Install its writer gate
+			// and initial tip at commit before admitting Wallet calls.
+			update := db.UtxoUpdate{NewWalletID: info.ID}
+			if info.SyncedTo != nil {
+				update.Tip = sql.NullInt64{
+					Int64: int64(info.SyncedTo.Height),
+					Valid: true,
+				}
+			}
+
+			return update, nil
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
