@@ -16,11 +16,18 @@ import (
 func (s *Store) InvalidateUnminedTx(ctx context.Context,
 	params db.InvalidateUnminedTxParams) error {
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
-		return db.InvalidateUnminedTxWithOps(
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
+		err := db.InvalidateUnminedTxWithOps(
 			ctx, params, invalidateUnminedTxOps{qtx: qtx},
 		)
-	})
+		if err != nil {
+			return db.UtxoUpdate{}, err
+		}
+
+		return s.loadUtxoView(ctx, qtx, params.WalletID)
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // invalidateUnminedTxOps adapts sqlite sqlc queries to the shared

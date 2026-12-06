@@ -21,9 +21,16 @@ import (
 func (s *Store) DeleteTx(ctx context.Context,
 	params db.DeleteTxParams) error {
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
-		return db.DeleteTxWithOps(ctx, params, deleteTxOps{qtx: qtx})
-	})
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
+		err := db.DeleteTxWithOps(ctx, params, deleteTxOps{qtx: qtx})
+		if err != nil {
+			return db.UtxoUpdate{}, err
+		}
+
+		return s.loadUtxoView(ctx, qtx, params.WalletID)
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // deleteTxOps adapts sqlite sqlc queries to the shared DeleteTx flow.

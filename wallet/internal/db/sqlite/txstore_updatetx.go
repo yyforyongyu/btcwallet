@@ -20,9 +20,25 @@ import (
 func (s *Store) UpdateTx(ctx context.Context,
 	params db.UpdateTxParams) error {
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
-		return db.UpdateTxWithOps(ctx, params, &updateTxOps{qtx: qtx})
-	})
+	// Labels never enter the UTXO view.
+	if params.State == nil {
+		return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
+			return db.UpdateTxWithOps(
+				ctx, params, &updateTxOps{qtx: qtx},
+			)
+		})
+	}
+
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
+		err := db.UpdateTxWithOps(ctx, params, &updateTxOps{qtx: qtx})
+		if err != nil {
+			return db.UtxoUpdate{}, err
+		}
+
+		return s.loadUtxoView(ctx, qtx, params.WalletID)
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // updateTxOps adapts sqlite sqlc queries to the shared UpdateTx flow.

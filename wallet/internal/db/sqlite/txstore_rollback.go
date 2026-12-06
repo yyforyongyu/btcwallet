@@ -18,10 +18,10 @@ const maxSQLBlockHeight = int64(1<<31 - 1)
 func (s *Store) RewindWallet(ctx context.Context,
 	params db.RewindWalletParams) error {
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
 		err := rewindWalletTransactions(ctx, qtx, params)
 		if err != nil {
-			return err
+			return db.UtxoUpdate{}, err
 		}
 
 		err = db.UpdateWalletWithOps(ctx, db.UpdateWalletParams{
@@ -29,11 +29,15 @@ func (s *Store) RewindWallet(ctx context.Context,
 			SyncedTo: &params.Block,
 		}, updateWalletOps{q: qtx})
 		if err != nil {
-			return fmt.Errorf("update wallet sync tip: %w", err)
+			return db.UtxoUpdate{}, fmt.Errorf(
+				"update wallet sync tip: %w", err,
+			)
 		}
 
-		return nil
-	})
+		return s.loadUtxoView(ctx, qtx, params.WalletID)
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // rewindWalletTransactions detaches one wallet's confirmed transactions above
@@ -106,15 +110,22 @@ func (s *Store) DisconnectBlock(ctx context.Context, walletID uint32,
 	block db.Block, previous *db.Block,
 	canonical map[uint32]*chainhash.Hash) error {
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
-		return db.DisconnectBlockWithOps(
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
+		err := db.DisconnectBlockWithOps(
 			ctx, walletID, block, previous, canonical,
 			rollbackToBlockOps{
 				qtx:      qtx,
 				walletID: walletID,
 			},
 		)
-	})
+		if err != nil {
+			return db.UtxoUpdate{}, err
+		}
+
+		return s.loadUtxoView(ctx, qtx, walletID)
+	}
+
+	return s.execUtxoWrite(ctx, &walletID, write)
 }
 
 // rollbackToBlockOps adapts sqlite sqlc queries to the shared disconnect

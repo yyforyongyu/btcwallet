@@ -15,12 +15,19 @@ import (
 func (s *Store) DeleteUnminedTx(ctx context.Context,
 	params db.DeleteUnminedTxParams) error {
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
-		return db.DeleteUnminedTxWithOps(ctx, params, deleteUnminedTxOps{
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
+		err := db.DeleteUnminedTxWithOps(ctx, params, deleteUnminedTxOps{
 			invalidateUnminedTxOps: invalidateUnminedTxOps{qtx: qtx},
 			rows:                   deleteTxOps{qtx: qtx},
 		})
-	})
+		if err != nil {
+			return db.UtxoUpdate{}, err
+		}
+
+		return s.loadUtxoView(ctx, qtx, params.WalletID)
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // deleteUnminedTxOps adapts sqlite sqlc queries to the shared DeleteUnminedTx

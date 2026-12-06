@@ -28,13 +28,20 @@ func (s *Store) CreateTx(ctx context.Context,
 		return err
 	}
 
-	return s.execWrite(ctx, func(qtx *sqlc.Queries) error {
-		return db.CreateTxWithOps(ctx, req, &createTxOps{
+	write := func(qtx *sqlc.Queries) (db.UtxoUpdate, error) {
+		err := db.CreateTxWithOps(ctx, req, &createTxOps{
 			invalidateUnminedTxOps: invalidateUnminedTxOps{
 				qtx: qtx,
 			},
 		})
-	})
+		if err != nil {
+			return db.UtxoUpdate{}, err
+		}
+
+		return s.loadUtxoView(ctx, qtx, params.WalletID)
+	}
+
+	return s.execUtxoWrite(ctx, &params.WalletID, write)
 }
 
 // createTxOps adapts sqlite sqlc queries to the shared CreateTx flow.
