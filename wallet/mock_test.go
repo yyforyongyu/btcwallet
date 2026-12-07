@@ -81,6 +81,12 @@ func (m *mockController) SyncInfo(ctx context.Context) (*SyncInfo, error) {
 	return args.Get(0).(*SyncInfo), args.Error(1)
 }
 
+// WaitForSync implements the Controller interface.
+func (m *mockController) WaitForSync(ctx context.Context) error {
+	args := m.Called(ctx)
+	return args.Error(0)
+}
+
 // Resync implements the Controller interface.
 func (m *mockController) Resync(ctx context.Context, startHeight uint32) error {
 	args := m.Called(ctx, startHeight)
@@ -138,6 +144,12 @@ func (m *mockChainProcessor) watchAddrs(ctx context.Context,
 
 	args := m.Called(ctx, addrs)
 	return args.Error(0)
+}
+
+// syncReadyChan implements the chainProcessor interface.
+func (m *mockChainProcessor) syncReadyChan() <-chan struct{} {
+	args := m.Called()
+	return args.Get(0).(<-chan struct{})
 }
 
 // mockTxPublisher mocks only the syncer's non-creating retry capability.
