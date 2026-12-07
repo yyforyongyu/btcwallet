@@ -49,15 +49,6 @@ func TestPrepareStartToSyncedFixture(t *testing.T) {
 	require.DirExists(t, target)
 }
 
-// startToSyncedPollInterval separates the timed readiness polls. Each poll
-// costs an RPC with a new connection and, for maintained backends, a Store
-// read. The poller sleeps rather than calling runtime.Gosched: a yielding loop
-// stays runnable, so on one processor it polls whenever the scan waits on the
-// network and competes with the work it measures. A sleeping poller is parked,
-// so the scheduler serves the scan's replies first, at the cost of detecting
-// readiness up to this much later.
-const startToSyncedPollInterval = time.Millisecond
-
 // BenchmarkStartToSynced compares native startup using the shared lnd-inspired
 // inventory. Each sample restores metadata at the base and discovers history
 // from the same fixed daemon target, without the old stress suite's lookahead.
@@ -114,7 +105,8 @@ func benchmarkStartToSynced(b *testing.B, method SyncMethod) {
 						)
 					}
 
-					reportStartToSyncedPolls(b, polls)
+					// Report the legacy readiness checks per sample.
+					b.ReportMetric(float64(polls)/float64(b.N), "polls/op")
 				})
 			}
 
@@ -129,25 +121,12 @@ func benchmarkStartToSynced(b *testing.B, method SyncMethod) {
 				b.ResetTimer()
 				b.StopTimer()
 
-				var polls int
 				for range b.N {
-					polls += runMaintainedStartToSynced(
-						b, fixture, node, tip, method,
-					)
+					runMaintainedStartToSynced(b, fixture, node, tip, method)
 				}
-
-				reportStartToSyncedPolls(b, polls)
 			})
 		})
 	}
-}
-
-// reportStartToSyncedPolls reports the average readiness polls per sample.
-// ReportMetric keeps one value per unit, so samples report through their sum.
-func reportStartToSyncedPolls(b *testing.B, polls int) {
-	b.Helper()
-
-	b.ReportMetric(float64(polls)/float64(b.N), "polls/op")
 }
 
 // runLegacyStartToSynced includes durable Wallet loading, matching the work
@@ -195,27 +174,28 @@ func runLegacyStartToSynced(b *testing.B, fixture string,
 	w.StartDeprecated()
 	w.SynchronizeRPC(source)
 
-	// Match SyncInfo's live-tip RPC and poll interval so every lifecycle pays
-	// the same observer cost. See startToSyncedPollInterval for why the
-	// poller sleeps instead of yielding.
+	// Park between in-memory checks so netpoll can run on one processor
+	// without polling GetBestBlock on every iteration, then verify the
+	// tip once to match the maintained runner's final SyncInfo check.
 	var polls int
 	for {
 		polls++
 
-		hash, height, err := source.GetBestBlock()
-		require.NoError(b, err)
-
 		stamp := w.addrStore.SyncedTo()
-		if height == tip.Height && hash.IsEqual(&tip.Hash) &&
-			w.ChainSynced() && stamp.Height == tip.Height &&
+		if w.ChainSynced() && stamp.Height == tip.Height &&
 			stamp.Hash == tip.Hash {
 
 			break
 		}
 
 		require.NoError(b, ctx.Err())
-		time.Sleep(startToSyncedPollInterval)
+		time.Sleep(time.Millisecond)
 	}
+
+	hash, height, err := source.GetBestBlock()
+	require.NoError(b, err)
+	require.Equal(b, tip.Height, height)
+	require.True(b, hash.IsEqual(&tip.Hash))
 
 	b.StopTimer()
 	finishProfile()
@@ -241,12 +221,11 @@ func runLegacyStartToSynced(b *testing.B, fixture string,
 	return polls
 }
 
-// runMaintainedStartToSynced times Start through exact public Info readiness
-// and returns its readiness poll count; physical storage opening and all
-// teardown remain outside the sample.
+// runMaintainedStartToSynced times Start through WaitForSync and a final
+// SyncInfo tip check; storage opening and teardown remain outside the sample.
 func runMaintainedStartToSynced(b *testing.B, fixture string,
 	node *testcontainers.DockerContainer, tip waddrmgr.BlockStamp,
-	method SyncMethod) int {
+	method SyncMethod) {
 
 	b.Helper()
 	// Go reports leaf logs; retain the actual endpoint with each sample.
@@ -277,22 +256,16 @@ func runMaintainedStartToSynced(b *testing.B, fixture string,
 	wallets, err := manager.Start(ctx)
 	require.NoError(b, err)
 
-	var polls int
-	for {
-		polls++
+	// Wait for internal syncer readiness without polling, then run one
+	// final SyncInfo check inside the measured boundary to prove exact
+	// target-tip agreement externally.
+	require.NoError(b, wallets[0].WaitForSync(ctx))
 
-		info, err := wallets[0].SyncInfo(ctx)
-		require.NoError(b, err)
-
-		if info.Synced && info.SyncedTo.Height == tip.Height &&
-			info.SyncedTo.Hash == tip.Hash {
-
-			break
-		}
-
-		require.NoError(b, ctx.Err())
-		time.Sleep(startToSyncedPollInterval)
-	}
+	info, err := wallets[0].SyncInfo(ctx)
+	require.NoError(b, err)
+	require.True(b, info.Synced)
+	require.Equal(b, tip.Height, info.SyncedTo.Height)
+	require.Equal(b, tip.Hash, info.SyncedTo.Hash)
 
 	b.StopTimer()
 	finishProfile()
@@ -315,7 +288,6 @@ func runMaintainedStartToSynced(b *testing.B, fixture string,
 	b.Logf("startup outputs: %d, startup output set: %s",
 		len(utxos), strings.Join(outputs, ","))
 
-	return polls
 }
 
 const (

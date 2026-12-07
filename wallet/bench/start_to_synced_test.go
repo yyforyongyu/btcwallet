@@ -32,15 +32,6 @@ func TestPrepareStartToSyncedFixture(t *testing.T) {
 	require.DirExists(t, target)
 }
 
-// startToSyncedPollInterval separates the timed readiness polls. Each poll
-// costs an RPC with a new connection and a Store read. The poller sleeps
-// rather than calling runtime.Gosched: a yielding loop stays runnable, so on
-// one processor it polls whenever the scan waits on the network and competes
-// with the work it measures. A sleeping poller is parked, so the scheduler
-// serves the scan's replies first, at the cost of detecting readiness up to
-// this much later.
-const startToSyncedPollInterval = time.Millisecond
-
 // BenchmarkStartToSynced restores closed build-selected SQL storage before
 // each sample. Only Manager.Start through exact public readiness is timed,
 // including observation, with native SQLite and PostgreSQL fixtures.
@@ -87,9 +78,6 @@ func benchmarkStartToSynced(b *testing.B, method wallet.SyncMethod) {
 			b.ResetTimer()
 			b.StopTimer()
 
-			// Total readiness polls across samples; ReportMetric keeps one
-			// value per unit, so the average is reported once below.
-			var polls int
 			for range b.N {
 				// A per-sample scope drains all owners before the next restore;
 				// it adds no priming call, worker or alternate lifecycle.
@@ -123,21 +111,21 @@ func benchmarkStartToSynced(b *testing.B, method wallet.SyncMethod) {
 					wallets, err := manager.Start(ctx)
 					require.NoError(b, err)
 
-					for {
-						polls++
+					// Wait for internal syncer readiness without
+					// polling, then run one final SyncInfo check
+					// inside the measured boundary to prove exact
+					// target-tip agreement externally.
+					require.NoError(
+						b, wallets[0].WaitForSync(ctx),
+					)
 
-						info, err := wallets[0].SyncInfo(ctx)
-						require.NoError(b, err)
-
-						if info.Synced && info.SyncedTo.Height == height &&
-							info.SyncedTo.Hash.IsEqual(hash) {
-
-							break
-						}
-
-						require.NoError(b, ctx.Err())
-						time.Sleep(startToSyncedPollInterval)
-					}
+					info, err := wallets[0].SyncInfo(ctx)
+					require.NoError(b, err)
+					require.True(b, info.Synced)
+					require.Equal(b, height, info.SyncedTo.Height)
+					require.True(
+						b, info.SyncedTo.Hash.IsEqual(hash),
+					)
 
 					b.StopTimer()
 					finishProfile()
@@ -161,8 +149,6 @@ func benchmarkStartToSynced(b *testing.B, method wallet.SyncMethod) {
 						len(utxos), strings.Join(outputs, ","))
 				}()
 			}
-
-			b.ReportMetric(float64(polls)/float64(b.N), "polls/op")
 		})
 	}
 }
