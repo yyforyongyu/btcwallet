@@ -73,6 +73,12 @@ func (r *UtxoCacheRow) SetAddress(shape UtxoAddressShape, typeID int64,
 		return fmt.Errorf("key scope: %w", ErrInvalidListAddressesQuery)
 	}
 
+	if shape.IsDerived && shape.AccountIsDerived.Bool {
+		r.Account = shape.AccountNumber
+	} else {
+		r.Account = sql.NullInt64{}
+	}
+
 	r.Info.Spendable = shape.SpendabilityOverride()
 	if rawWatchOnly {
 		spendable := false
