@@ -2365,15 +2365,31 @@ func TestNewDerivedAddressDerivesByAccountNumber(t *testing.T) {
 	accountName := "account-number-17"
 	CreateAccountWithNumber(t, queries, scopeID, accountNumber, accountName)
 
-	info, err := store.NewDerivedAddress(
-		t.Context(), db.NewDerivedAddressParams{
-			WalletID:    walletID,
-			Scope:       db.KeyScopeBIP0084,
-			AccountName: accountName,
+	// Also seed a coexisting imported account sharing account number 17 to
+	// confirm numeric address derivation stays derived-only.
+	coexistingNumber := accountNumber
+	_, err := store.CreateImportedAccount(
+		t.Context(), db.CreateImportedAccountParams{
+			WalletID:      walletID,
+			Name:          "imported-coexisting-17",
+			Scope:         db.KeyScopeBIP0084,
+			AccountNumber: &coexistingNumber,
+			PublicKey:     RandomBytes(32),
 		},
 	)
 	require.NoError(t, err)
 
+	info, err := store.NewDerivedAddress(
+		t.Context(), db.NewDerivedAddressParams{
+			WalletID:      walletID,
+			Scope:         db.KeyScopeBIP0084,
+			AccountNumber: &coexistingNumber,
+		},
+	)
+	require.NoError(t, err)
+
+	require.False(t, info.IsImported)
+	require.Equal(t, accountName, info.AccountName)
 	require.NotEqual(t, info.AccountID, info.AccountNumber)
 	require.Equal(t, accountNumber, accountNumberNotNil(t, info.AccountNumber))
 	require.Equal(t, accountNumber, derivedAccountNumber)
@@ -2451,6 +2467,57 @@ func TestNewDerivedAddressOnImportedAccount(t *testing.T) {
 	require.Len(t, listed.Items, 1)
 	require.True(t, listed.Items[0].IsWatchOnly)
 	require.Equal(t, info.ID, listed.Items[0].ID)
+}
+
+// TestNewDerivedAddressMaxImportedAccountNumber verifies SQL child derivation
+// and persisted address readback preserve the maximum 31-bit imported account
+// number without truncation or derived-ceiling rejection.
+func TestNewDerivedAddressMaxImportedAccountNumber(t *testing.T) {
+	t.Parallel()
+
+	// Arrange: Create an imported watch-only account at 2^31 - 1.
+	store := NewTestStore(t)
+	walletID := newWatchOnlyWallet(t, store, "wallet-imported-max-31bit")
+	maxImported := uint32(math.MaxInt32)
+
+	_, err := store.CreateImportedAccount(
+		t.Context(), db.CreateImportedAccountParams{
+			WalletID:      walletID,
+			Name:          "imported-max-31bit",
+			Scope:         db.KeyScopeBIP0084,
+			AccountNumber: &maxImported,
+			PublicKey:     RandomBytes(32),
+		},
+	)
+	require.NoError(t, err)
+
+	// Act: Derive a child address by name, then read it back via GetAddress.
+	created, err := store.NewDerivedAddress(
+		t.Context(), db.NewDerivedAddressParams{
+			WalletID:    walletID,
+			Scope:       db.KeyScopeBIP0084,
+			AccountName: "imported-max-31bit",
+			Change:      false,
+		},
+	)
+	require.NoError(t, err)
+
+	read, err := store.GetAddress(
+		t.Context(), db.GetAddressQuery{
+			WalletID:     walletID,
+			ScriptPubKey: created.ScriptPubKey,
+		},
+	)
+
+	// Assert: Both the creation result and the persisted readback keep the full
+	// 31-bit imported account number and imported status.
+	require.NoError(t, err)
+	require.True(t, created.IsImported)
+	require.NotNil(t, created.AccountNumber)
+	require.Equal(t, maxImported, *created.AccountNumber)
+	require.True(t, read.IsImported)
+	require.NotNil(t, read.AccountNumber)
+	require.Equal(t, maxImported, *read.AccountNumber)
 }
 
 // TestGetAddressRejectsDerivedParentWithoutPath verifies that imported-xpub

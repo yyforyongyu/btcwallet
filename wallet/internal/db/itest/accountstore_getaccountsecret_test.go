@@ -109,4 +109,51 @@ func TestGetAccountSecret(t *testing.T) {
 		},
 	)
 	require.ErrorIs(t, err, db.ErrAccountNotFound)
+
+	// Numbered imported accounts are unreachable via GetAccountSecret both when
+	// isolated at slot one and when coexisting at slot zero with derived.
+	slotOne := uint32(1)
+	_, err = store.CreateImportedAccount(
+		t.Context(), db.CreateImportedAccountParams{
+			WalletID:            walletID,
+			Name:                "imported-secret-one",
+			Scope:               scope,
+			AccountNumber:       &slotOne,
+			PublicKey:           RandomBytes(32),
+			EncryptedPrivateKey: []byte("imported-one-secret"),
+		},
+	)
+	require.NoError(t, err)
+
+	_, err = store.GetAccountSecret(
+		t.Context(), db.GetAccountSecretQuery{
+			WalletID:      walletID,
+			Scope:         scope,
+			AccountNumber: slotOne,
+		},
+	)
+	require.ErrorIs(t, err, db.ErrAccountNotFound)
+
+	slotZero := *derived.AccountNumber
+	_, err = store.CreateImportedAccount(
+		t.Context(), db.CreateImportedAccountParams{
+			WalletID:            walletID,
+			Name:                "imported-secret-zero",
+			Scope:               scope,
+			AccountNumber:       &slotZero,
+			PublicKey:           RandomBytes(32),
+			EncryptedPrivateKey: []byte("imported-zero-secret"),
+		},
+	)
+	require.NoError(t, err)
+
+	coexistingSecret, err := store.GetAccountSecret(
+		t.Context(), db.GetAccountSecretQuery{
+			WalletID:      walletID,
+			Scope:         scope,
+			AccountNumber: slotZero,
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, privKey, coexistingSecret.EncryptedPrivateKey)
 }
