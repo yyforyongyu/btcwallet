@@ -2371,11 +2371,13 @@ func TestControllerTargetedScanFailureKeepsWorker(t *testing.T) {
 		require.NoError(t, s.requestScan(t.Context(), &scanReq{
 			typ:        scanTypeTargeted,
 			startBlock: waddrmgr.BlockStamp{Height: 100},
-			targets: []waddrmgr.AccountScope{
-				{
-					Scope:   waddrmgr.KeyScopeBIP0084,
-					Account: waddrmgr.ImportedAddrAccount,
-				},
+			targets: []AccountSelector{
+				NewAccountSelectorByNumber(
+					waddrmgr.KeyScopeBIP0084,
+					AccountNumber(
+						waddrmgr.ImportedAddrAccount,
+					),
+				),
 			},
 		}))
 
@@ -2441,9 +2443,9 @@ func TestControllerSmallGapAllowsRescan(t *testing.T) {
 		&bestHash, int32(100), nil,
 	).Twice()
 
-	targets := []waddrmgr.AccountScope{{
-		Scope: waddrmgr.KeyScopeBIP0084,
-	}}
+	targets := []AccountSelector{
+		NewAccountSelectorByNumber(waddrmgr.KeyScopeBIP0084, 0),
+	}
 	deps.syncer.On("requestScan", mock.Anything, &scanReq{
 		typ:        scanTypeTargeted,
 		startBlock: waddrmgr.BlockStamp{Height: 50},
@@ -2749,7 +2751,9 @@ func TestControllerRescanPostAdmissionCancelPreservesTransfer(t *testing.T) {
 	).Return(nil).Once()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	targets := []waddrmgr.AccountScope{{Account: 1}}
+	targets := []AccountSelector{
+		NewAccountSelectorByNumber(waddrmgr.KeyScope{}, 1),
+	}
 
 	// Act: Submit Rescan, cancel the caller after admission, then release
 	// GetBestBlock so handleRescanReq transfers the job to the syncer.
@@ -2779,6 +2783,16 @@ func TestControllerRescan(t *testing.T) {
 		require.ErrorIs(t, err, ErrNoScanTargets)
 	})
 
+	t.Run("InvalidSelector", func(t *testing.T) {
+		t.Parallel()
+
+		w, _ := createTestWalletWithMocks(t)
+		startLoadedWalletForTest(t, w)
+
+		err := w.Rescan(t.Context(), 50, []AccountSelector{{}})
+		require.ErrorIs(t, err, ErrInvalidAccountSelector)
+	})
+
 	t.Run("Success", func(t *testing.T) {
 		t.Parallel()
 
@@ -2787,7 +2801,9 @@ func TestControllerRescan(t *testing.T) {
 
 		deps.syncer.On("syncState").Return(syncStateSynced)
 
-		targets := []waddrmgr.AccountScope{{Account: 1}}
+		targets := []AccountSelector{
+			NewAccountSelectorByNumber(waddrmgr.KeyScope{}, 1),
+		}
 
 		deps.chain.On("GetBestBlock").Return(
 			&chainhash.Hash{}, int32(100), nil,
@@ -2816,11 +2832,8 @@ func TestControllerRescanClonesTargets(t *testing.T) {
 	w, deps := createTestWalletWithMocks(t)
 	startLoadedWalletForTest(t, w)
 
-	original := waddrmgr.AccountScope{
-		Scope:   waddrmgr.KeyScopeBIP0084,
-		Account: 1,
-	}
-	targets := []waddrmgr.AccountScope{original}
+	original := NewAccountSelectorByNumber(waddrmgr.KeyScopeBIP0084, 1)
+	targets := []AccountSelector{original}
 
 	var submitted *scanReq
 
@@ -2838,15 +2851,14 @@ func TestControllerRescanClonesTargets(t *testing.T) {
 
 	// Act: Submit the rescan and immediately overwrite the caller's slice.
 	err := w.Rescan(t.Context(), 50, targets)
-	targets[0] = waddrmgr.AccountScope{
-		Scope:   waddrmgr.KeyScope{Purpose: 999, Coin: 0},
-		Account: 9,
-	}
+	targets[0] = NewAccountSelectorByNumber(
+		waddrmgr.KeyScope{Purpose: 999, Coin: 0}, 9,
+	)
 
 	// Assert: The syncer request retains the original target snapshot.
 	require.NoError(t, err)
 	require.NotNil(t, submitted)
-	require.Equal(t, []waddrmgr.AccountScope{original}, submitted.targets)
+	require.Equal(t, []AccountSelector{original}, submitted.targets)
 	deps.chain.AssertExpectations(t)
 	deps.syncer.AssertExpectations(t)
 }
