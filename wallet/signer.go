@@ -1476,7 +1476,8 @@ func (w *Wallet) handleComputeRawSig(r rawSigReq) {
 }
 
 // DerivePrivKey derives a private key from a full BIP-32 derivation
-// path.
+// path. On SQL backends, BIP32Path matches wallet-derived accounts only;
+// deprecated KVDB retains legacy numeric lookup across watch-only slots.
 //
 // DANGER: This method exports sensitive key material. Once admitted, the call
 // waits for key delivery despite cancellation. The caller owns the independent

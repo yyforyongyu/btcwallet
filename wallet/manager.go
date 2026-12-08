@@ -66,7 +66,11 @@ const (
 type ImportAccountParams struct {
 	// Scope declares purpose and coin type. The retained account number comes
 	// from XPub's hardened child; callers with a separate expected number must
-	// compare it before importing. Nil infers scope without retaining a number.
+	// compare it before importing. When Scope is nil, SQL backends infer the
+	// canonical Coin: 0 scope from version bytes and retain the depth-3
+	// AccountNumber (non-zero coin types and custom purposes require explicit
+	// Scope and AddrSchema), whereas deprecated KVDB retains legacy slot
+	// numbering and omits the inferred number.
 	Scope *waddrmgr.KeyScope
 
 	// AddrSchema selects branch types and requires Scope. Custom scopes need
@@ -652,14 +656,18 @@ func (m *Manager) validateInitialAccounts(
 	for _, account := range accounts {
 		params, err := importAccountParams(
 			account, 0, &m.config.ChainParams, false,
+			m.config.Backend != DBBackendKVDB,
 		)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrWalletParams, err)
 		}
 
-		// Declared imports retain a number; reject an occupied scope/number
-		// before the Store's unique constraint could leave partial genesis.
-		if params.AccountNumber != nil {
+		// Legacy KVDB enforces unique (scope, account_number) slots;
+		// SQL backends allow coexisting imported numbers across distinct
+		// seeds under distinct names.
+		if m.config.Backend == DBBackendKVDB &&
+			params.AccountNumber != nil {
+
 			slot := [3]uint32{
 				params.Scope.Purpose, params.Scope.Coin,
 				*params.AccountNumber,
