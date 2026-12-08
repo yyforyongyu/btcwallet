@@ -968,10 +968,17 @@ func testUnsafeSignerRejectNumberedXPub(h *bwtest.HarnessTest) {
 	pathKey, pathErr := w.DerivePrivKey(ctx, path)
 	addrKey, addrErr := w.GetPrivKeyForAddress(ctx, info.Addr)
 
-	// Assert: Both lookups report the account's missing private authority.
-	require.ErrorIs(h, pathErr, wallet.ErrWatchOnlyAccount)
+	// Assert: Path derivation refuses to match imported accounts numerically on
+	// SQL (and lacks private material on KVDB), while address-based lookup
+	// consistently reports no associated private key across all backends.
+	wantPathErr := wallet.ErrAccountNotFound
+	if isKVDBBackend() {
+		wantPathErr = wallet.ErrWatchOnlyAccount
+	}
+
+	require.ErrorIs(h, pathErr, wantPathErr)
 	require.Nil(h, pathKey, "expected no path key")
-	require.ErrorIs(h, addrErr, wallet.ErrWatchOnlyAccount)
+	require.ErrorIs(h, addrErr, wallet.ErrNoAssocPrivateKey)
 	require.Nil(h, addrKey, "expected no address key")
 }
 

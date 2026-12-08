@@ -44,6 +44,13 @@ var (
 	)
 )
 
+// isKVDBBackend reports whether the test run targets the legacy kvdb backend.
+func isKVDBBackend() bool {
+	const kvdbBackend = "kvdb"
+
+	return *dbBackend == kvdbBackend
+}
+
 // init configures rpctest to allocate unique listener ports.
 func init() {
 	// Use system-unique ports for rpctest harnesses so multiple local test runs
