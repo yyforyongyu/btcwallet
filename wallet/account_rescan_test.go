@@ -55,15 +55,27 @@ func expectSyncedBlockLookup(store *walletmock.Store, block *db.Block,
 func expectAccountRescanState(store *walletmock.Store, count int,
 	addrs ...db.AddressInfo) {
 
-	store.On("ListAccounts", mock.Anything, mock.Anything).
-		Return([]db.AccountInfo(nil), nil).Times(count * 2)
+	expectAccountRescanPasses(store, count, 0, addrs...)
+}
 
-	for range count {
+// expectAccountRescanPasses configures mock store expectations for initial
+// scans (two ListAccounts calls each) plus keyless tail passes (one
+// ListAccounts call each).
+func expectAccountRescanPasses(store *walletmock.Store, initialPasses,
+	keylessTailPasses int, addrs ...db.AddressInfo) {
+
+	totalScans := initialPasses + keylessTailPasses
+	listAccountCalls := initialPasses*2 + keylessTailPasses
+
+	store.On("ListAccounts", mock.Anything, mock.Anything).
+		Return([]db.AccountInfo(nil), nil).Times(listAccountCalls)
+
+	for range totalScans {
 		expectImportedScanAddresses(store, testRescanWalletID, addrs...)
 	}
 
 	store.On("ListOutputsToWatch", mock.Anything, testRescanWalletID).
-		Return([]db.UtxoInfo(nil), nil).Times(count)
+		Return([]db.UtxoInfo(nil), nil).Times(totalScans)
 }
 
 // newAccountRescanImportedReq returns a valid targeted scan request starting
@@ -322,7 +334,7 @@ func TestAccountRescanDoesNotBlockLiveEvents(t *testing.T) {
 	watchedScript, err := txscript.PayToAddrScript(watchedAddr)
 	require.NoError(t, err)
 
-	expectAccountRescanState(store, 3, db.AddressInfo{
+	expectAccountRescanPasses(store, 2, 1, db.AddressInfo{
 		ID:           1,
 		KeyScope:     db.KeyScope(waddrmgr.KeyScopeBIP0084),
 		IsImported:   true,
@@ -1335,7 +1347,7 @@ func TestAccountRescanRejectsTailPassPrevBlockMismatch(t *testing.T) {
 	// completion launches a height-2 tail pass anchored to block 1, and
 	// return a height-2 header with a mismatched PrevBlock.
 	s, store, backend, ev := newAccountRescanMockSyncer(t, SyncMethodAuto)
-	expectEmptyAccountRescanState(store, 2)
+	expectAccountRescanPasses(store, 1, 1)
 
 	h1 := &wire.BlockHeader{
 		PrevBlock: *chainParams.GenesisHash,
