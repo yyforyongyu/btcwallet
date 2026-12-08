@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"fmt"
+
+	"github.com/btcsuite/btcd/btcutil/v2/hdkeychain"
 )
 
 // CreateImportedAccountInsertRequest carries the normalized account insert
@@ -43,17 +45,23 @@ func (params *CreateImportedAccountParams) Validate() error {
 		return ErrMissingAccountPublicKey
 	}
 
-	// A known number uses the same hardened path and account-branch rules as
-	// wallet-derived rows. Reuse that validation without derivation material.
+	// A known number uses unhardened BIP32 bounds (full 31-bit unhardened
+	// range on SQL) and derived-compatible branch rules without advancing
+	// the derived account cursor.
 	if params.AccountNumber != nil {
-		path := CreateDerivedAccountParams{
-			Name:          params.Name,
-			Scope:         params.Scope,
-			AccountNumber: params.AccountNumber,
-			AddrSchema:    params.AddrSchema,
+		err := validateAccountScopeAndSchema(
+			params.Name, params.Scope, params.AddrSchema,
+		)
+		if err != nil {
+			return err
 		}
 
-		return path.Validate()
+		if *params.AccountNumber >= hdkeychain.HardenedKeyStart {
+			return fmt.Errorf("exact account number: %w",
+				ErrInvalidParam)
+		}
+
+		return nil
 	}
 
 	return requireUnreservedAccountName(params.Name)
