@@ -10,6 +10,7 @@ import (
 
 	"github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcutil/v2/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcwallet/waddrmgr"
@@ -1380,7 +1381,8 @@ func managedAddressInfoWithWatchOnly(
 	}
 
 	derivation, err := managedAddressDerivation(
-		ns, managedAddr, keyScope, accountNumber, accountImported,
+		ns, manager, managedAddr, keyScope, accountNumber,
+		accountImported,
 	)
 	if err != nil {
 		return nil, err
@@ -1430,7 +1432,8 @@ type managedAddrDerivation struct {
 // managedAddressDerivation extracts optional HD derivation fields from a
 // managed address, using persisted root metadata when native rows lack it.
 func managedAddressDerivation(
-	ns walletdb.ReadBucket, managedAddr waddrmgr.ManagedAddress,
+	ns walletdb.ReadBucket, manager waddrmgr.AccountStore,
+	managedAddr waddrmgr.ManagedAddress,
 	defaultScope db.KeyScope, defaultAccount uint32,
 	accountImported bool) (managedAddrDerivation, error) {
 
@@ -1461,14 +1464,22 @@ func managedAddressDerivation(
 	result.keyScope = db.KeyScope(scope)
 	result.hasPath = true
 
-	// A supplied account's internal native slot cannot establish a hardened
-	// account component; only declaration metadata makes that number known.
+	// Imported accounts use declaration metadata when present and otherwise
+	// fall back to the persisted depth-3 hardened XPub child index.
 	if accountImported {
 		_, number, err := readAccountCreatedAt(
 			ns, scope, defaultAccount,
 		)
 		if err != nil {
 			return result, fmt.Errorf("read account number: %w", err)
+		}
+		if number == nil {
+			props, propErr := manager.AccountProperties(
+				ns, defaultAccount,
+			)
+			if propErr == nil {
+				number = importedXPubAccountNumber(props)
+			}
 		}
 
 		result.accountNumber = number
@@ -1488,6 +1499,23 @@ func managedAddressDerivation(
 	}
 
 	return result, nil
+}
+
+// importedXPubAccountNumber extracts the BIP44 hardened account index from
+// a persisted depth-3 imported XPub when side metadata has no stored number.
+func importedXPubAccountNumber(props *waddrmgr.AccountProperties) *uint32 {
+	if props == nil || props.AccountPubKey == nil {
+		return nil
+	}
+	if props.AccountPubKey.Depth() != 3 ||
+		props.AccountPubKey.ChildIndex() < hdkeychain.HardenedKeyStart {
+
+		return nil
+	}
+
+	num := props.AccountPubKey.ChildIndex() - hdkeychain.HardenedKeyStart
+
+	return &num
 }
 
 // managedAddressPubKey returns a managed address's public key using its
