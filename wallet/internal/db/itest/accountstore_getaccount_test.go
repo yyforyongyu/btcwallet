@@ -56,6 +56,71 @@ func TestGetAccount(t *testing.T) {
 			},
 		)
 	}
+
+	t.Run("numeric selector stays derived-only", func(t *testing.T) {
+		// Arrange: Seed a dedicated wallet with a derived default account at
+		// slot zero, an imported account sharing slot zero, and an
+		// imported-only account at slot one.
+		selWalletID := newWallet(t, store, "wallet-get-account-selector")
+		scope := db.KeyScopeBIP0084
+		createDerivedAccount(t, store, selWalletID, scope, "derived-zero")
+
+		slotZero := uint32(0)
+		coexistingName := "coexisting-imported-zero"
+		_, err := store.CreateImportedAccount(
+			t.Context(), db.CreateImportedAccountParams{
+				WalletID:            selWalletID,
+				Name:                coexistingName,
+				Scope:               scope,
+				AccountNumber:       &slotZero,
+				PublicKey:           RandomBytes(32),
+				EncryptedPrivateKey: RandomBytes(32),
+			},
+		)
+		require.NoError(t, err)
+
+		slotOne := uint32(1)
+		_, err = store.CreateImportedAccount(
+			t.Context(), db.CreateImportedAccountParams{
+				WalletID:            selWalletID,
+				Name:                "imported-only-one",
+				Scope:               scope,
+				AccountNumber:       &slotOne,
+				PublicKey:           RandomBytes(32),
+				EncryptedPrivateKey: RandomBytes(32),
+			},
+		)
+		require.NoError(t, err)
+
+		// Act: Query imported-only slot one numerically, shared slot zero
+		// numerically, and the coexisting imported account by name.
+		_, errImportedOnly := store.GetAccount(
+			t.Context(), getAccountQueryByNumber(
+				selWalletID, scope, slotOne,
+			),
+		)
+		resolvedZero, errZero := store.GetAccount(
+			t.Context(), getAccountQueryByNumber(
+				selWalletID, scope, slotZero,
+			),
+		)
+		namedImport, errNamed := store.GetAccount(
+			t.Context(), getAccountQueryByName(
+				selWalletID, scope, coexistingName,
+			),
+		)
+
+		// Assert: Numeric lookups reject imported-only numbers, resolve
+		// shared slot zero solely to the derived account, and name lookups
+		// return the coexisting import.
+		require.ErrorIs(t, errImportedOnly, db.ErrAccountNotFound)
+		require.NoError(t, errZero)
+		require.False(t, resolvedZero.IsImported)
+		require.Equal(t, "derived-zero", resolvedZero.AccountName)
+		require.NoError(t, errNamed)
+		require.True(t, namedImport.IsImported)
+		require.Equal(t, coexistingName, namedImport.AccountName)
+	})
 }
 
 // TestGetAccountWatchOnlyMapping verifies that GetAccount preserves

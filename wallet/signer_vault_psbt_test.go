@@ -59,16 +59,15 @@ func sqlPsbtAccount(t *testing.T, w *Wallet, scope waddrmgr.KeyScope,
 
 // sqlPsbtBaseKey returns the wallet's public key at account/0/index in scope
 // and the BIP32 path a PSBT record names it by.
-func sqlPsbtBaseKey(t *testing.T, w *Wallet, scope waddrmgr.KeyScope,
-	account, index uint32) (*btcec.PublicKey, []uint32) {
+func sqlPsbtBaseKey(t *testing.T, w *Wallet, selector AccountSelector,
+	scope waddrmgr.KeyScope, account, index uint32) (*btcec.PublicKey,
+	[]uint32) {
 
 	t.Helper()
 
 	key, err := w.DerivePubKey(t.Context(), DerivePubKeyParams{
-		Account: NewAccountSelectorByNumber(
-			scope, AccountNumber(account),
-		),
-		Index: index,
+		Account: selector,
+		Index:   index,
 	})
 	require.NoError(t, err)
 
@@ -228,14 +227,21 @@ func TestSQLSignPsbtSkipsWatchOnlyAccount(t *testing.T) {
 	watchTaproot := sqlPsbtWatchAccount(
 		t, w, testnetP2TRScope, waddrmgr.TaprootPubKey,
 	)
-	_, watchPath := sqlPsbtBaseKey(t, w, scope, watchECDSA, 0)
+	_, watchPath := sqlPsbtBaseKey(
+		t, w, NewAccountSelectorByName(scope, "watch only"),
+		scope, watchECDSA, 0,
+	)
 	_, watchTapPath := sqlPsbtBaseKey(
-		t, w, testnetP2TRScope, watchTaproot, 0,
+		t, w, NewAccountSelectorByName(testnetP2TRScope, "watch only"),
+		testnetP2TRScope, watchTaproot, 0,
 	)
 	account := sqlPsbtAccount(
 		t, w, scope, waddrmgr.WitnessPubKey, "spendable",
 	)
-	local, path := sqlPsbtBaseKey(t, w, scope, account, 0)
+	local, path := sqlPsbtBaseKey(
+		t, w, NewAccountSelectorByNumber(scope, AccountNumber(account)),
+		scope, account, 0,
+	)
 	foreign, err := btcec.NewPrivateKey()
 	require.NoError(t, err)
 

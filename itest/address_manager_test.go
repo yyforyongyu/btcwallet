@@ -438,6 +438,12 @@ func createTestAddressInfo(h *bwtest.HarnessTest,
 	)
 	require.NoError(h, err)
 
+	var fingerprint *wallet.MasterFingerprint
+	if account.MasterKeyFingerprint != nil {
+		fp := *account.MasterKeyFingerprint
+		fingerprint = &fp
+	}
+
 	return wallet.AddressInfo{
 		Addr:       addr,
 		AddrType:   addrType,
@@ -449,7 +455,7 @@ func createTestAddressInfo(h *bwtest.HarnessTest,
 			Account:              uint32(*account.AccountNumber),
 			Branch:               branch,
 			Index:                index,
-			MasterKeyFingerprint: uint32(*account.MasterKeyFingerprint),
+			MasterKeyFingerprint: fingerprint,
 		},
 	}
 }
@@ -489,9 +495,11 @@ func testAddressManagerAllocateKey(h *bwtest.HarnessTest) {
 			Branch: branch,
 			Index:  want.Derivation.Index,
 			Origin: &wallet.KeyOrigin{
-				KeyScope:             account.KeyScope,
-				Account:              uint32(number),
-				MasterKeyFingerprint: want.Derivation.MasterKeyFingerprint,
+				KeyScope: account.KeyScope,
+				Account:  uint32(number),
+				MasterKeyFingerprint: uint32(
+					*want.Derivation.MasterKeyFingerprint,
+				),
 			},
 		}, key)
 
@@ -699,6 +707,12 @@ func createTestAddressInfos(h *bwtest.HarnessTest,
 		)
 		require.NoError(h, err)
 
+		var fingerprint *wallet.MasterFingerprint
+		if account.MasterKeyFingerprint != nil {
+			fp := *account.MasterKeyFingerprint
+			fingerprint = &fp
+		}
+
 		want = append(want, wallet.AddressInfo{
 			Addr:       addr,
 			AddrType:   addrType,
@@ -706,13 +720,11 @@ func createTestAddressInfos(h *bwtest.HarnessTest,
 			Compressed: true,
 			PubKey:     pubKey,
 			Derivation: &wallet.AddressDerivation{
-				KeyScope: account.KeyScope,
-				Account:  uint32(*account.AccountNumber),
-				Branch:   branch,
-				Index:    index,
-				MasterKeyFingerprint: uint32(
-					*account.MasterKeyFingerprint,
-				),
+				KeyScope:             account.KeyScope,
+				Account:              uint32(*account.AccountNumber),
+				Branch:               branch,
+				Index:                index,
+				MasterKeyFingerprint: fingerprint,
 			},
 		})
 	}
@@ -1751,8 +1763,10 @@ func testAddressManagerNewAddressFingerprint(h *bwtest.HarnessTest) {
 	// The existing XPub oracle supplies the expected key and origin without
 	// trusting either the receiving result or its public derivation query.
 	wantDerivation := &psbt.Bip32Derivation{
-		PubKey:               want.PubKey.SerializeCompressed(),
-		MasterKeyFingerprint: want.Derivation.MasterKeyFingerprint,
+		PubKey: want.PubKey.SerializeCompressed(),
+		MasterKeyFingerprint: uint32(
+			*want.Derivation.MasterKeyFingerprint,
+		),
 		Bip32Path: []uint32{
 			scope.Purpose + hdkeychain.HardenedKeyStart,
 			scope.Coin + hdkeychain.HardenedKeyStart,
@@ -1792,7 +1806,11 @@ func withoutFingerprint(info wallet.AddressInfo) wallet.AddressInfo {
 	}
 
 	derivation := *info.Derivation
-	derivation.MasterKeyFingerprint = 0
+	if derivation.MasterKeyFingerprint != nil {
+		zeroFP := wallet.MasterFingerprint(0)
+		derivation.MasterKeyFingerprint = &zeroFP
+	}
+
 	info.Derivation = &derivation
 
 	return info

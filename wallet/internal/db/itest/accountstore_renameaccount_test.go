@@ -203,6 +203,71 @@ func TestRenameAccountNumberRejectsImportedShape(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.True(t, info.IsImported)
+
+	// Numeric RenameAccount also ignores persisted numbered imported accounts
+	// and targets only derived rows when a derived account shares slot zero.
+	numberedName := "numbered-imported-rename"
+	_, err = store.CreateImportedAccount(
+		t.Context(), db.CreateImportedAccountParams{
+			WalletID:            walletID,
+			Scope:               scope,
+			Name:                numberedName,
+			AccountNumber:       &accountNumber,
+			PublicKey:           RandomBytes(32),
+			EncryptedPrivateKey: RandomBytes(32),
+		},
+	)
+	require.NoError(t, err)
+
+	err = store.RenameAccount(t.Context(), db.RenameAccountParams{
+		WalletID:      walletID,
+		Scope:         scope,
+		AccountNumber: &accountNumber,
+		NewName:       "should-not-rename-imported",
+	})
+	require.ErrorIs(t, err, db.ErrAccountNotFound)
+
+	createDerivedAccount(
+		t, store, walletID, scope, "derived-zero",
+	)
+
+	zero := uint32(0)
+	coexistingImportedName := "coexisting-imported-zero"
+	_, err = store.CreateImportedAccount(
+		t.Context(), db.CreateImportedAccountParams{
+			WalletID:            walletID,
+			Scope:               scope,
+			Name:                coexistingImportedName,
+			AccountNumber:       &zero,
+			PublicKey:           RandomBytes(32),
+			EncryptedPrivateKey: RandomBytes(32),
+		},
+	)
+	require.NoError(t, err)
+
+	err = store.RenameAccount(t.Context(), db.RenameAccountParams{
+		WalletID:      walletID,
+		Scope:         scope,
+		AccountNumber: &zero,
+		NewName:       "renamed-derived-zero",
+	})
+	require.NoError(t, err)
+
+	renamedDerived, err := store.GetAccount(
+		t.Context(), getAccountQueryByName(
+			walletID, scope, "renamed-derived-zero",
+		),
+	)
+	require.NoError(t, err)
+	require.False(t, renamedDerived.IsImported)
+
+	unchangedImported, err := store.GetAccount(
+		t.Context(), getAccountQueryByName(
+			walletID, scope, coexistingImportedName,
+		),
+	)
+	require.NoError(t, err)
+	require.True(t, unchangedImported.IsImported)
 }
 
 // TestRenameAccountErrors verifies that RenameAccount returns appropriate

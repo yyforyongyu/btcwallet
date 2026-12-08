@@ -21,7 +21,7 @@ type txDetailEdgesOps struct {
 
 // getTxDetailOps adapts sqlite sqlc queries to the shared GetTxDetail flow.
 type getTxDetailOps struct {
-	txDetailEdgesOps
+	q *sqlc.Queries
 }
 
 var _ db.GetTxDetailOps = (*getTxDetailOps)(nil)
@@ -41,9 +41,9 @@ func (s *Store) GetTxDetail(ctx context.Context, query db.GetTxDetailQuery) (
 	err := s.execRead(ctx, func(q *sqlc.Queries) error {
 		var err error
 
-		detail, err = db.GetTxDetailWithOps(ctx, query, &getTxDetailOps{
-			txDetailEdgesOps: txDetailEdgesOps{q: q},
-		})
+		detail, err = db.GetTxDetailWithOps(
+			ctx, query, &getTxDetailOps{q: q},
+		)
 
 		return err
 	})
@@ -59,8 +59,8 @@ func (s *Store) GetTxDetail(ctx context.Context, query db.GetTxDetailQuery) (
 func (o *getTxDetailOps) LoadBase(ctx context.Context,
 	query db.GetTxDetailQuery) (db.TxDetailBase, error) {
 
-	row, err := o.q.GetTransactionByHash(
-		ctx, sqlc.GetTransactionByHashParams{
+	row, err := o.q.GetTxDetailByHash(
+		ctx, sqlc.GetTxDetailByHashParams{
 			WalletID: int64(query.WalletID),
 			TxHash:   query.Txid[:],
 		},
@@ -77,9 +77,9 @@ func (o *getTxDetailOps) LoadBase(ctx context.Context,
 	return txDetailBaseFromHashRow(row)
 }
 
-// txDetailBaseFromHashRow converts one sqlite GetTransactionByHash row into the
+// txDetailBaseFromHashRow converts one sqlite GetTxDetailByHash row into the
 // normalized tx-detail base shape.
-func txDetailBaseFromHashRow(row sqlc.GetTransactionByHashRow) (
+func txDetailBaseFromHashRow(row sqlc.GetTxDetailByHashRow) (
 	db.TxDetailBase, error) {
 
 	var (
@@ -104,7 +104,69 @@ func txDetailBaseFromHashRow(row sqlc.GetTransactionByHashRow) (
 		Block:    block,
 		Status:   row.TxStatus,
 		Label:    row.TxLabel,
+		SyncedHeight: db.DecodeSyncedHeight(
+			row.SyncedHeight.Valid, row.SyncedHeight.Int64,
+		),
 	}, nil
+}
+
+// LoadTxOwnedOutputs loads the wallet-owned outputs created by one tx row.
+func (o *getTxDetailOps) LoadTxOwnedOutputs(ctx context.Context,
+	walletID uint32, txID int64) ([]db.TxOwnedOutput, error) {
+
+	rows, err := o.q.ListTxOwnedOutputs(ctx, sqlc.ListTxOwnedOutputsParams{
+		TxID:     txID,
+		WalletID: int64(walletID),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list tx owned outputs: %w", err)
+	}
+
+	outputs := make([]db.TxOwnedOutput, 0, len(rows))
+	for _, row := range rows {
+		index, err := db.Int64ToUint32(row.OutputIndex)
+		if err != nil {
+			return nil, fmt.Errorf("owned output index: %w", err)
+		}
+
+		outputs = append(outputs, db.TxOwnedOutput{
+			Index:       index,
+			Amount:      btcutil.Amount(row.Amount),
+			AccountName: db.AccountNameOrImported(row.AccountName.String),
+		})
+	}
+
+	return outputs, nil
+}
+
+// LoadTxOwnedInputs loads the wallet-owned previous outputs spent by one tx
+// row, in input-index order.
+func (o *getTxDetailOps) LoadTxOwnedInputs(ctx context.Context,
+	walletID uint32, txID int64) ([]db.TxOwnedInput, error) {
+
+	rows, err := o.q.ListTxOwnedInputs(ctx, sqlc.ListTxOwnedInputsParams{
+		WalletID: int64(walletID),
+		TxID:     txID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list tx owned inputs: %w", err)
+	}
+
+	inputs := make([]db.TxOwnedInput, 0, len(rows))
+	for _, row := range rows {
+		index, err := db.Int64ToUint32(row.InputIndex)
+		if err != nil {
+			return nil, fmt.Errorf("owned input index: %w", err)
+		}
+
+		inputs = append(inputs, db.TxOwnedInput{
+			Index:       index,
+			Amount:      btcutil.Amount(row.Amount),
+			AccountName: db.AccountNameOrImported(row.AccountName.String),
+		})
+	}
+
+	return inputs, nil
 }
 
 // LoadOwnedOutputs loads all wallet-owned outputs created by the
